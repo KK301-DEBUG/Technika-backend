@@ -95,7 +95,9 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
       {
         quantity: 1,
         purchaser: { name, email, phone: `+${phone}` },
-        reference_id: `alumni:${user.id}`,
+        // Eventrr keeps reference_id unique per event even after a cancel, so
+        // use the registration row (new row = new booking); user_id is in metadata.
+        reference_id: `alumni:${row.id}`,
         metadata: { kind: "alumni", user_id: user.id, year_of_passing: yearOfPassing, size: size || "" },
         // Eventrr rejects non-https callbacks (e.g. http://localhost in dev).
         ...(FRONT_END_BASE_URL.startsWith("https://") && { callback_url: `${FRONT_END_BASE_URL}/alumni` }),
