@@ -133,11 +133,11 @@ src/
 
 ## Lore
 
-The main goal of this project, apart from providing backend services for Technika 27, is to take the foundation laid by the [Technika 25 server](https://github.com/ikrishagarwal/technika-server) and rebuild it on a modern stack. Firebase made way for Supabase, so auth, data and access rules now live in one PostgreSQL database with row-level security. TiQR made way for Cashfree, with payments verified server-side against the gateway instead of trusting the browser.
+The main goal of this project, apart from providing backend services for Technika 27, is to build a backend that is secure, simple and easy to hand over. Supabase handles auth and data, so users, profiles and registrations live in one PostgreSQL database protected by row-level security. Cashfree handles payments, and every payment is verified on the server against the gateway instead of trusting the browser.
 
-The delegate system, the heart of the fest's registrations, was carried over and improved: solo passes, group rooms where the captain pays once for the whole contingent, fees computed on the server, and BIT Patna rules enforced at the API level. It sits behind the Harry Potter themed Technika 27 frontend, and every endpoint is shaped to match what that frontend expects.
+The delegate system is the heart of the fest's registrations: solo passes, group rooms where the captain pays once for the whole contingent, fees computed on the server, and BIT Patna rules enforced at the API level. It powers the Harry Potter themed Technika 27 frontend, and every endpoint is shaped to match what that frontend expects.
 
-Along the way, this was a chance to go deeper into Fastify, SQL migrations and Postgres constraints, payment webhooks done safely, and stricter type safety with Zod and TypeScript, while keeping the codebase small enough for the next team to pick up for Technika 28.
+Along the way, this was a chance to go deeper into Fastify, SQL migrations and Postgres constraints, payment webhooks done safely, and stricter type safety with Zod and TypeScript, while keeping the codebase small enough for the next team to pick up.
 
 ## Authors
 

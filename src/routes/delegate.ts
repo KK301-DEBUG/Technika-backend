@@ -22,8 +22,6 @@ import {
  *           `paymentUrl` the frontend opens. Cashfree is the source of truth:
  *           pending payments are re-checked on every status read and the
  *           webhook only triggers such a re-check.
- *
- * Ported from the 2K25 Firebase/TiQR server (technika-server/src/routes/delegate.ts).
  */
 
 type PayStatus = "none" | "pending" | "confirmed" | "failed";
