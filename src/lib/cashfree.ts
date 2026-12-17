@@ -26,6 +26,25 @@ export interface OrderResponse {
   paymentLink?: string;
 }
 
+export interface CreateLinkPayload {
+  linkId: string;
+  amount: number;
+  purpose: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  returnUrl: string;
+  notifyUrl: string;
+  notes?: Record<string, string>;
+}
+
+export interface LinkResult {
+  linkId: string;
+  url: string;
+  /** ACTIVE | PAID | PARTIALLY_PAID | EXPIRED | CANCELLED */
+  status: string;
+}
+
 export class CashfreeService {
   /**
    * Create a new payment order
@@ -59,7 +78,7 @@ export class CashfreeService {
         orderId: response.data.order_id!,
         orderStatus: response.data.order_status!,
         paymentSessionId: response.data.payment_session_id!,
-        paymentLink: response.data.payments?.url,
+        paymentLink: (response.data as { payments?: { url?: string } }).payments?.url,
       };
     } catch (error) {
       console.error("Error creating Cashfree order:", error);
@@ -91,6 +110,46 @@ export class CashfreeService {
       console.error("Error fetching payments:", error);
       throw error;
     }
+  }
+
+  /**
+   * Create a hosted payment link. `link_url` is an https page the frontend
+   * can open directly (used by the delegate portal).
+   */
+  static async createLink(payload: CreateLinkPayload): Promise<LinkResult> {
+    const response = await Cashfree.PGCreateLink("2023-08-01", {
+      link_id: payload.linkId,
+      link_amount: payload.amount,
+      link_currency: "INR",
+      link_purpose: payload.purpose,
+      customer_details: {
+        customer_name: payload.customerName,
+        customer_email: payload.customerEmail,
+        customer_phone: payload.customerPhone,
+      },
+      link_expiry_time: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      link_notify: { send_sms: false, send_email: false },
+      link_meta: { return_url: payload.returnUrl, notify_url: payload.notifyUrl },
+      link_notes: payload.notes,
+    });
+    const link = response.data;
+    if (!link?.link_url) throw new Error("Cashfree did not return a payment link");
+    return { linkId: payload.linkId, url: link.link_url, status: link.link_status || "ACTIVE" };
+  }
+
+  /** Fetch a payment link; `null` when it cannot be read. */
+  static async getLink(linkId: string): Promise<LinkResult | null> {
+    try {
+      const { data } = await Cashfree.PGFetchLink("2023-08-01", linkId);
+      return { linkId, url: data.link_url || "", status: data.link_status || "" };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Best-effort cancel (only ACTIVE links can be cancelled). */
+  static async cancelLink(linkId: string): Promise<void> {
+    await Cashfree.PGCancelLink("2023-08-01", linkId).catch(() => undefined);
   }
 
   /**

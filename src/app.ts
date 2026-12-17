@@ -59,7 +59,7 @@ app.setErrorHandler((error, request, reply) => {
           params: request.params,
           body: request.body,
           user: {
-            uid: user?.uid || "unauthenticated",
+            uid: user?.id || "unauthenticated",
             email: user?.email || "unauthenticated",
           },
         },

@@ -1,7 +1,7 @@
 {
   "name": "technika-backend",
   "version": "1.0.0",
-  "description": "Technika Backend Server - Alumni Registration System",
+  "description": "Technika Backend Server - Alumni & Delegate Registration",
   "main": "app.ts",
   "scripts": {
     "build": "tsc",

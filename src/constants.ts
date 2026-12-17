@@ -14,3 +14,9 @@ export enum PaymentStatus {
 
 // Alumni ticket pricing (in INR)
 export const ALUMNI_TICKET_PRICE = 500;
+
+// Delegate pass pricing (in INR, incl. convenience fee & GST).
+// Must match `fees` in the frontend's src/lib/delegate/config.ts.
+export const DELEGATE_FEE = 499;
+/** Solo pass for users holding a confirmed event registration. */
+export const DELEGATE_FEE_WITH_EVENTS = 399;

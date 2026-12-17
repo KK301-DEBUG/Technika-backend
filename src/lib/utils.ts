@@ -18,12 +18,13 @@ export class HttpError extends Error {
   }
 }
 
-export function isBitEmail(email: string): boolean {
-  // Pattern: lowercase letters followed by 15XXX.1X or 15XXX.2X @bitmesra.ac.in
-  const regexpMatch = /^[a-z]+15[0-9]{3}\.[12][0-9]@bitmesra\.ac\.in$/.test(
-    email
-  );
-  if (regexpMatch) return true;
+export function isBitEmail(email: string | null | undefined): boolean {
+  const normalized = (email ?? "").trim().toLowerCase();
+  if (!normalized) return false;
+  // BIT Patna roll-number emails: optional programme prefix, 15XXX.1X/2X,
+  // @bitmesra.ac.in (the "birmesra" spelling on some issued IDs too).
+  // Superset of the frontend's src/lib/bit-email.ts.
+  if (/^[a-z]*15\d{3}\.[12]\d@bi[tr]mesra\.ac\.in$/.test(normalized)) return true;
 
-  return BIT_EMAILS.includes(email);
+  return BIT_EMAILS.includes(normalized);
 }
