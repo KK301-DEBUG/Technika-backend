@@ -22,7 +22,7 @@ Paid through [Eventrr](https://eventrr-api-staging.onrender.com/docs/api/). The 
 
 ### Eventrr
 
-- `POST /eventrr/webhook`: Webhook endpoint for Eventrr to notify us about booking and payment changes. Set it as the workspace `webhook_url` (`${BASE_URL}/eventrr/webhook`, must be public https). Requests are verified with `EVENTRR_WEBHOOK_SECRET`. Without a webhook, statuses still update on every status read.
+- `POST /eventrr/webhook`: Webhook endpoint for Eventrr to notify us about booking and payment changes. Set it as the workspace `webhook_url` (`${BASE_URL}/eventrr/webhook`, must be public https). Requests are verified with `EVENTRR_WEBHOOK_SECRET`. Without a webhook, statuses still update on every status read, and a background check (`src/plugins/eventrr-reconcile.ts`) re-checks pending alumni bookings with Eventrr every 2 minutes, so paid registrations are confirmed even if no webhook arrives.
 
 ### Delegate
 
@@ -133,7 +133,8 @@ src/
 │   ├── eventrr.ts  # Eventrr client + webhook verification
 │   ├── alumni.ts   # Alumni booking state
 │   └── utils.ts    # Utility functions
-├── plugins/        # Fastify plugins
+├── plugins/
+│   └── eventrr-reconcile.ts # Re-checks pending Eventrr payments every 2 min
 └── routes/
     ├── root.ts     # Root routes
     ├── alumni.ts   # Alumni registration

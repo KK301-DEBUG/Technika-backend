@@ -109,16 +109,21 @@ export async function activePaymentUrl(booking: Booking): Promise<string> {
 /**
  * Verifies an Eventrr webhook: HMAC-SHA256 over `${timestamp}.${rawBody}`
  * with the workspace secret, `x-webhook-signature: v1=<hex>`, 5 min skew.
+ * Returns null when valid, otherwise why it was rejected (safe to log).
  */
-export function verifyWebhook(rawBody: Buffer, timestampHeader: unknown, signatureHeader: unknown): boolean {
-  if (!WEBHOOK_SECRET) return false;
+export function webhookRejection(rawBody: Buffer, timestampHeader: unknown, signatureHeader: unknown): string | null {
+  if (!WEBHOOK_SECRET) return "EVENTRR_WEBHOOK_SECRET is not set";
   const timestamp = typeof timestampHeader === "string" ? timestampHeader : "";
-  const signature = /^v1=([0-9a-f]{64})$/.exec(typeof signatureHeader === "string" ? signatureHeader : "")?.[1];
-  if (!/^\d+$/.test(timestamp) || !signature) return false;
+  const header = typeof signatureHeader === "string" ? signatureHeader : "";
+  if (!timestamp) return "missing x-webhook-timestamp header";
+  if (!header) return "missing x-webhook-signature header";
+  if (!/^\d+$/.test(timestamp)) return `bad timestamp format (${timestamp.slice(0, 20)})`;
+  const signature = /^v1=([0-9a-f]{64})$/.exec(header)?.[1];
+  if (!signature) return `bad signature format (starts with "${header.slice(0, 4)}", length ${header.length})`;
 
-  const seconds = Number(timestamp);
-  if (!Number.isSafeInteger(seconds) || Math.abs(Date.now() / 1000 - seconds) > 300) return false;
+  const skew = Math.round(Date.now() / 1000 - Number(timestamp));
+  if (!Number.isSafeInteger(skew) || Math.abs(skew) > 300) return `timestamp too old/new (${skew}s off)`;
 
   const expected = createHmac("sha256", WEBHOOK_SECRET).update(`${timestamp}.`).update(rawBody).digest();
-  return timingSafeEqual(expected, Buffer.from(signature, "hex"));
+  return timingSafeEqual(expected, Buffer.from(signature, "hex")) ? null : "signature mismatch (wrong secret?)";
 }

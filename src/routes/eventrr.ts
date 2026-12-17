@@ -1,5 +1,5 @@
 import { FastifyPluginAsync } from "fastify";
-import { verifyWebhook, WebhookEvent } from "../lib/eventrr";
+import { webhookRejection, WebhookEvent } from "../lib/eventrr";
 import { applyAlumniBooking } from "../lib/alumni";
 
 /**
@@ -22,12 +22,23 @@ const eventrrWebhook: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   fastify.post("/eventrr/webhook", async function (request, reply) {
-    const raw: Buffer | undefined = (request as any).rawBody;
-    const valid =
-      raw &&
-      verifyWebhook(raw, request.headers["x-webhook-timestamp"], request.headers["x-webhook-signature"]);
+    const raw: Buffer = (request as any).rawBody ?? Buffer.alloc(0);
+    const h = request.headers;
+    const rejection = webhookRejection(raw, h["x-webhook-timestamp"], h["x-webhook-signature"]);
 
-    if (!valid) {
+    // Logged for every delivery (no secrets) so failures can be diagnosed.
+    request.log[rejection ? "warn" : "info"](
+      {
+        webhookId: h["x-webhook-id"],
+        contentType: h["content-type"],
+        bytes: raw.length,
+        webhookHeaders: Object.keys(h).filter((k) => k.startsWith("x-webhook")),
+        result: rejection ?? "valid",
+      },
+      "Eventrr webhook received",
+    );
+
+    if (rejection) {
       reply.code(401);
       return { error: true, message: "Invalid signature" };
     }
