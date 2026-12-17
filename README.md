@@ -133,7 +133,11 @@ src/
 
 ## Lore
 
-This server builds on the [Technika 25 server](https://github.com/ikrishagarwal/technika-server). The delegate system (solo passes and group rooms) was carried over and improved, and the stack moved from Firebase and TiQR to Supabase and Cashfree to match the Technika 27 frontend.
+The main goal of this project, apart from providing backend services for Technika 27, is to take the foundation laid by the [Technika 25 server](https://github.com/ikrishagarwal/technika-server) and rebuild it on a modern stack. Firebase made way for Supabase, so auth, data and access rules now live in one PostgreSQL database with row-level security. TiQR made way for Cashfree, with payments verified server-side against the gateway instead of trusting the browser.
+
+The delegate system, the heart of the fest's registrations, was carried over and improved: solo passes, group rooms where the captain pays once for the whole contingent, fees computed on the server, and BIT Patna rules enforced at the API level. It sits behind the Harry Potter themed Technika 27 frontend, and every endpoint is shaped to match what that frontend expects.
+
+Along the way, this was a chance to go deeper into Fastify, SQL migrations and Postgres constraints, payment webhooks done safely, and stricter type safety with Zod and TypeScript, while keeping the codebase small enough for the next team to pick up for Technika 28.
 
 ## Authors
 
