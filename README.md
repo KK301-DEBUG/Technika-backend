@@ -1,6 +1,6 @@
 # Server for Technika 27
 
-This repository contains the server-side code for Technika 27. The server is built using Fastify and TypeScript, with Supabase for auth and data and Cashfree for payments.
+This repository contains the server-side code for Technika 27. The server is built using Fastify and TypeScript, with Supabase for auth and data, and Eventrr and Cashfree for payments.
 
 ## Endpoints
 
@@ -14,10 +14,15 @@ All endpoints except the root and webhook endpoints need the user's Supabase acc
 
 ### Alumni
 
-- `POST /alumni/register`: Make a new registration as an alumni.
-- `GET /alumni/status`: Get your alumni registration status.
-- `GET /alumni/qr`: Return the QR data for the user's alumni registration.
-- `POST /alumni/webhook`: Webhook endpoint for Cashfree to notify us about alumni payment status changes.
+Paid through [Eventrr](https://eventrr-api-staging.onrender.com/docs/api/). The price is the `ticket_price` of the Eventrr event set in `EVENTRR_ALUMNI_EVENT_ID`.
+
+- `POST /alumni/register`: Register as an alumni. Body `{ name, email, phone, yearOfPassing, size }`. Returns `{ status: "pending_payment", bookingId, paymentUrl }` (open `paymentUrl` to pay) or `{ status: "confirmed" }`. Calling it again resumes the same booking and refreshes an expired link.
+- `GET /alumni/status`: Get your alumni registration status (`pending_payment | confirmed | failed`, 404 = unregistered). Pending payments are re-checked with Eventrr.
+- `GET /alumni/qr`: Return the QR value of your paid alumni ticket.
+
+### Eventrr
+
+- `POST /eventrr/webhook`: Webhook endpoint for Eventrr to notify us about booking and payment changes. Set it as the workspace `webhook_url` (`${BASE_URL}/eventrr/webhook`, must be public https). Requests are verified with `EVENTRR_WEBHOOK_SECRET`. Without a webhook, statuses still update on every status read.
 
 ### Delegate
 
@@ -94,9 +99,12 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project. `
 | `FRONT_END_BASE_URL` | Frontend URL (payment return pages) | Yes in production |
 | `SUPABASE_URL` | Supabase project URL | Yes |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key | Yes |
-| `CASHFREE_APP_ID` | Cashfree App ID | Yes |
+| `CASHFREE_APP_ID` | Cashfree App ID (delegate portal) | Yes |
 | `CASHFREE_SECRET_KEY` | Cashfree Secret Key | Yes |
-| `WEBHOOK_SECRET` | Webhook secret for signature verification | Yes |
+| `EVENTRR_API_URL` | Eventrr API base URL | No (default: staging) |
+| `EVENTRR_API_KEY` | Eventrr workspace API key (test or live) | Yes |
+| `EVENTRR_WEBHOOK_SECRET` | Eventrr workspace webhook secret | Yes, for webhooks |
+| `EVENTRR_ALUMNI_EVENT_ID` | Eventrr event for alumni passes | Yes, for alumni |
 | `SENTRY_DSN` | Sentry DSN for error tracking | No |
 | `SENTRY_DISABLED` | Set to `true` to turn Sentry off | No |
 | `BIT_EMAILS` | JSON array of extra emails treated as BIT Patna students | No |
@@ -122,12 +130,15 @@ src/
 │   ├── supabase.ts # Supabase client initialization
 │   ├── cashfree.ts # Cashfree orders + payment links
 │   ├── events.ts   # Event registration lookups
+│   ├── eventrr.ts  # Eventrr client + webhook verification
+│   ├── alumni.ts   # Alumni booking state
 │   └── utils.ts    # Utility functions
 ├── plugins/        # Fastify plugins
 └── routes/
     ├── root.ts     # Root routes
     ├── alumni.ts   # Alumni registration
     ├── delegate.ts # Delegate portal (solo + group rooms)
+    ├── eventrr.ts  # Eventrr webhook
     └── event.ts    # Event registration lookups
 ```
 

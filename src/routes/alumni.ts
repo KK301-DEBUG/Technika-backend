@@ -2,331 +2,198 @@ import { FastifyPluginAsync } from "fastify";
 import * as z from "zod";
 import { validateAuthToken, AuthUser } from "../lib/auth";
 import { supabase } from "../lib/supabase";
-import {
-  FRONT_END_BASE_URL,
-  BASE_URL,
-  PaymentStatus,
-  WebhookSecret,
-  ALUMNI_TICKET_PRICE,
-} from "../constants";
-import CashfreeService from "../lib/cashfree";
-import { uuid } from "../lib/utils";
+import { FRONT_END_BASE_URL, PaymentStatus } from "../constants";
+import { activePaymentUrl, eventrr } from "../lib/eventrr";
+import { AlumniRow, applyAlumniBooking } from "../lib/alumni";
+import { HttpError } from "../lib/utils";
 
-const alumni: FastifyPluginAsync = async (fastify, opts): Promise<void> => {
-  // Auth hook for protected routes
+/**
+ * Alumni registration, paid through Eventrr.
+ * The price is the `ticket_price` of the Eventrr event EVENTRR_ALUMNI_EVENT_ID.
+ * Payment updates arrive via POST /eventrr/webhook and are also re-checked
+ * on every status read.
+ */
+const ALUMNI_EVENT_ID = process.env.EVENTRR_ALUMNI_EVENT_ID || "";
+
+const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
   fastify.decorateRequest("user", null);
 
   fastify.addHook("onRequest", async (request, reply) => {
-    // Skip auth for webhook callback
-    if (request.url === "/alumni/webhook") return;
-
     const user = await validateAuthToken(request).catch(() => null);
-
     if (!user) {
-      return reply.code(401).send({
-        error: true,
-        message: "Unauthorized",
-      });
+      return reply.code(401).send({ error: true, message: "Unauthorized" });
     }
-
     request.setDecorator("user", user);
   });
 
   /**
-   * Register as alumni
-   * Frontend sends: { name, email, phone, yearOfPassing, size }
+   * Register as alumni and get a payment link.
+   * Body: { name, email, phone, yearOfPassing, size }
+   * Returns { status: "pending_payment", bookingId, paymentUrl } or { status: "confirmed" }.
    */
   fastify.post("/alumni/register", async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
-    const parsedBody = AlumniBodySchema.safeParse(request.body);
-
-    if (!parsedBody.success) {
+    const parsed = AlumniBodySchema.safeParse(request.body);
+    if (!parsed.success) {
       reply.status(400);
-      return {
-        error: true,
-        message: "Invalid request body",
-        details: parsedBody.error.format(),
-      };
+      return { error: true, message: "Invalid request body", details: z.flattenError(parsed.error) };
     }
+    if (!ALUMNI_EVENT_ID) throw new HttpError(503, "Alumni payments are not configured yet.");
 
-    const { name, email, phone, yearOfPassing, size } = parsedBody.data;
-
-    // Check for existing registration
-    const { data: existing } = await supabase
-      .from("alumni_registrations")
-      .select("*")
-      .eq("user_id", user.id)
-      .single();
-
-    if (existing) {
-      switch (existing.payment_status) {
-        case PaymentStatus.Confirmed:
-          return {
-            status: PaymentStatus.Confirmed,
-            message: "Already registered successfully",
-          };
-
-        case PaymentStatus.PendingPayment:
-          // Check if existing order is still valid
-          if (existing.cashfree_order_id) {
-            try {
-              const order = await CashfreeService.getOrder(existing.cashfree_order_id);
-              if (order?.order_status === "ACTIVE") {
-                return {
-                  status: PaymentStatus.PendingPayment,
-                  orderId: existing.cashfree_order_id,
-                  paymentSessionId: existing.payment_session_id,
-                };
-              }
-            } catch {
-              // Order expired or invalid, delete and create new
-            }
-          }
-          await supabase.from("alumni_registrations").delete().eq("id", existing.id);
-          break;
-
-        default:
-          await supabase.from("alumni_registrations").delete().eq("id", existing.id);
-          break;
-      }
-    }
-
-    // Format phone number
-    let finalPhone = phone.replace(/[^0-9]/g, ""); // Keep only digits
-    if (finalPhone.length === 10) {
-      finalPhone = "91" + finalPhone;
-    }
-
-    const orderId = `ALUMNI_${uuid()}`;
-
-    // Create Cashfree order
-    const orderResponse = await CashfreeService.createOrder({
-      orderId,
-      orderAmount: ALUMNI_TICKET_PRICE,
-      customerName: name,
-      customerEmail: email,
-      customerPhone: finalPhone,
-      returnUrl: `${FRONT_END_BASE_URL}/alumni?order_id={order_id}`,
-      notifyUrl: `${BASE_URL}/alumni/webhook`,
-    });
-
-    // Save registration data (matching frontend schema)
-    const { error: insertError } = await supabase.from("alumni_registrations").insert({
-      user_id: user.id,
+    const { name, email, phone, yearOfPassing, size } = parsed.data;
+    const details = {
       full_name: name,
       email,
-      phone: finalPhone,
-      year_of_passing: String(yearOfPassing),
+      phone,
+      year_of_passing: yearOfPassing,
       merchandise_size: size || null,
-      payment_status: PaymentStatus.PendingPayment,
-      cashfree_order_id: orderResponse.orderId,
-      payment_session_id: orderResponse.paymentSessionId,
-    });
+      updated_at: new Date().toISOString(),
+    };
 
-    if (insertError) {
-      throw new Error(`Failed to save registration: ${insertError.message}`);
+    let row = await getRegistration(user.id);
+    if (row?.payment_status === PaymentStatus.Confirmed) {
+      return { status: PaymentStatus.Confirmed, message: "Already registered successfully" };
     }
 
-    return {
-      status: PaymentStatus.PendingPayment,
-      orderId: orderResponse.orderId,
-      paymentSessionId: orderResponse.paymentSessionId,
-    };
+    // Resume an existing booking when it can still be paid.
+    if (row?.eventrr_booking_id) {
+      const booking = await eventrr.syncBooking(row.eventrr_booking_id);
+      const status = await applyAlumniBooking(booking);
+      if (status === PaymentStatus.Confirmed) {
+        return { status, message: "Already registered successfully" };
+      }
+      const paymentUrl = status === PaymentStatus.PendingPayment ? await activePaymentUrl(booking) : "";
+      if (paymentUrl) {
+        await supabase.from("alumni_registrations").update(details).eq("id", row.id);
+        return { status, bookingId: booking.id, paymentUrl };
+      }
+      // Cancelled or no link: start over with a fresh registration row.
+      await supabase.from("alumni_registrations").delete().eq("id", row.id);
+      row = null;
+    }
+
+    // The row is saved first so its id gives a stable idempotency key:
+    // a retried request returns the same Eventrr booking, never a second one.
+    if (row) {
+      const { error } = await supabase
+        .from("alumni_registrations")
+        .update({ ...details, payment_status: PaymentStatus.PendingPayment })
+        .eq("id", row.id);
+      if (error) throw new Error(`Failed to save registration: ${error.message}`);
+    } else {
+      const { data, error } = await supabase
+        .from("alumni_registrations")
+        .insert({ user_id: user.id, ...details, payment_status: PaymentStatus.PendingPayment })
+        .select("*")
+        .single();
+      if (error) throw new Error(`Failed to save registration: ${error.message}`);
+      row = data as AlumniRow;
+    }
+
+    let booking = await eventrr.createBooking(
+      ALUMNI_EVENT_ID,
+      {
+        quantity: 1,
+        purchaser: { name, email, phone: `+${phone}` },
+        reference_id: `alumni:${user.id}`,
+        metadata: { kind: "alumni", user_id: user.id, year_of_passing: yearOfPassing, size: size || "" },
+        // Eventrr rejects non-https callbacks (e.g. http://localhost in dev).
+        ...(FRONT_END_BASE_URL.startsWith("https://") && { callback_url: `${FRONT_END_BASE_URL}/alumni` }),
+        link_expires_in_minutes: 120,
+      },
+      `alumni-${row.id}`,
+    );
+
+    await supabase.from("alumni_registrations").update({ eventrr_booking_id: booking.id }).eq("id", row.id);
+
+    if (booking.status === "paid") {
+      await applyAlumniBooking(booking);
+      return { status: PaymentStatus.Confirmed, message: "Already registered successfully" };
+    }
+    if (!booking.payment_link?.url) booking = await eventrr.checkout(booking.id);
+    if (!booking.payment_link?.url) {
+      throw new HttpError(502, booking.payment_link_error?.message || "Could not create a payment link. Please try again.");
+    }
+
+    return { status: PaymentStatus.PendingPayment, bookingId: booking.id, paymentUrl: booking.payment_link.url };
   });
 
-  /**
-   * Get registration status
-   */
+  /** Registration status; pending payments are re-checked with Eventrr. */
   fastify.get("/alumni/status", async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
+    const row = await getRegistration(user.id);
 
-    const { data: registration } = await supabase
-      .from("alumni_registrations")
-      .select("*")
-      .eq("user_id", user.id)
-      .single();
-
-    if (!registration) {
+    if (!row) {
       reply.status(404);
       return { status: "unregistered" };
     }
 
-    if (registration.payment_status === PaymentStatus.Confirmed) {
-      return {
-        status: PaymentStatus.Confirmed,
-        details: {
-          name: registration.full_name,
-          email: registration.email,
-          phone: registration.phone,
-          yearOfPassing: registration.year_of_passing,
-          size: registration.merchandise_size,
-          orderId: registration.cashfree_order_id,
-        },
-      };
-    }
-
-    // Check payment status with Cashfree
-    if (registration.cashfree_order_id) {
-      try {
-        const order = await CashfreeService.getOrder(registration.cashfree_order_id);
-        const currentStatus =
-          order?.order_status === "PAID"
-            ? PaymentStatus.Confirmed
-            : order?.order_status === "EXPIRED"
-            ? PaymentStatus.Failed
-            : registration.payment_status;
-
-        if (currentStatus !== registration.payment_status) {
-          await supabase
-            .from("alumni_registrations")
-            .update({ payment_status: currentStatus, updated_at: new Date().toISOString() })
-            .eq("id", registration.id);
-        }
-
-        return {
-          status: currentStatus,
-          details: {
-            name: registration.full_name,
-            email: registration.email,
-            phone: registration.phone,
-            yearOfPassing: registration.year_of_passing,
-            size: registration.merchandise_size,
-          },
-          // Include payment info if still pending
-          ...(currentStatus === PaymentStatus.PendingPayment && {
-            orderId: registration.cashfree_order_id,
-            paymentSessionId: registration.payment_session_id,
-          }),
-        };
-      } catch {
-        // Continue with stored status
-      }
+    let status = row.payment_status;
+    let paymentUrl = "";
+    if (status !== PaymentStatus.Confirmed && row.eventrr_booking_id) {
+      const booking = await eventrr.syncBooking(row.eventrr_booking_id);
+      status = await applyAlumniBooking(booking);
+      if (status === PaymentStatus.PendingPayment) paymentUrl = await activePaymentUrl(booking).catch(() => "");
     }
 
     return {
-      status: registration.payment_status,
+      status,
       details: {
-        name: registration.full_name,
-        email: registration.email,
-        phone: registration.phone,
-        yearOfPassing: registration.year_of_passing,
-        size: registration.merchandise_size,
+        name: row.full_name,
+        email: row.email,
+        phone: row.phone,
+        yearOfPassing: row.year_of_passing,
+        size: row.merchandise_size,
       },
+      ...(row.eventrr_booking_id && { bookingId: row.eventrr_booking_id }),
+      ...(paymentUrl && { paymentUrl }),
     };
   });
 
-  /**
-   * Get QR code for event entry
-   */
+  /** QR value of the paid alumni ticket, for entry scanning. */
   fastify.get("/alumni/qr", async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
+    const row = await getRegistration(user.id);
 
-    const { data: registration } = await supabase
-      .from("alumni_registrations")
-      .select("*")
-      .eq("user_id", user.id)
-      .single();
-
-    if (!registration) {
+    if (!row) {
       reply.status(404);
-      return { error: "Registration not found" };
+      return { error: true, message: "Registration not found" };
     }
-
-    if (registration.payment_status !== PaymentStatus.Confirmed) {
+    if (row.payment_status !== PaymentStatus.Confirmed || !row.eventrr_booking_id) {
       reply.status(403);
-      return { error: "Payment not confirmed", status: registration.payment_status };
+      return { error: true, message: "Payment not confirmed", status: row.payment_status };
     }
 
-    return {
-      success: true,
-      qrData: registration.cashfree_order_id,
-      name: registration.full_name,
-    };
-  });
+    const booking = await eventrr.getBooking(row.eventrr_booking_id);
+    const qr = booking.tickets?.[0]?.qr;
+    if (!qr) throw new HttpError(502, "Ticket not issued yet. Please try again shortly.");
 
-  /**
-   * Cashfree webhook callback
-   */
-  fastify.post("/alumni/webhook", async function (request, reply) {
-    const signature = request.headers["x-webhook-signature"] as string;
-    const timestamp = request.headers["x-webhook-timestamp"] as string;
-
-    // Verify webhook signature
-    if (signature && timestamp && WebhookSecret) {
-      const rawBody = JSON.stringify(request.body);
-      const isValid = CashfreeService.verifyWebhookSignature(signature, rawBody, timestamp);
-
-      if (!isValid) {
-        reply.status(401);
-        return { error: "Invalid signature" };
-      }
-    }
-
-    const payload = request.body as WebhookPayload;
-
-    if (!payload?.data?.order?.order_id) {
-      reply.status(400);
-      return { error: "Invalid payload" };
-    }
-
-    const orderId = payload.data.order.order_id;
-    const orderStatus = payload.data.order.order_status;
-
-    const { data: registration } = await supabase
-      .from("alumni_registrations")
-      .select("*")
-      .eq("cashfree_order_id", orderId)
-      .single();
-
-    if (!registration) {
-      reply.status(404);
-      return { error: "Registration not found" };
-    }
-
-    let newStatus: PaymentStatus | undefined;
-
-    if (orderStatus === "PAID") {
-      newStatus = PaymentStatus.Confirmed;
-    } else if (orderStatus === "EXPIRED" || orderStatus === "CANCELLED") {
-      newStatus = PaymentStatus.Failed;
-    }
-
-    if (newStatus && newStatus !== registration.payment_status) {
-      await supabase
-        .from("alumni_registrations")
-        .update({ payment_status: newStatus, updated_at: new Date().toISOString() })
-        .eq("id", registration.id);
-    }
-
-    return { success: true, message: "Webhook processed" };
+    return { success: true, qrData: qr, ticketId: booking.tickets![0].id, name: row.full_name };
   });
 };
 
-// Validation schema (matches frontend AlumniDraft)
-const AlumniBodySchema = z.object({
-  name: z.string().min(2, "Name must be at least 2 characters"),
-  email: z.email("Invalid email address"),
-  phone: z.string().min(7, "Invalid phone number"),
-  yearOfPassing: z.coerce.string().regex(/^\d{4}$/, "Must be a 4-digit year"),
-  size: z.string().optional().nullable(),
-});
-
-interface WebhookPayload {
-  data: {
-    order: {
-      order_id: string;
-      order_status: string;
-      order_amount: number;
-    };
-    payment?: {
-      cf_payment_id: string;
-      payment_status: string;
-      payment_amount: number;
-      payment_method: string;
-    };
-  };
-  event_time: string;
-  type: string;
+async function getRegistration(userId: string): Promise<AlumniRow | null> {
+  const { data, error } = await supabase
+    .from("alumni_registrations")
+    .select("*")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw new Error(`Failed to read registration: ${error.message}`);
+  return data;
 }
+
+// Phone is normalised to digits with country code (91 added to 10-digit numbers)
+// to satisfy Eventrr's ^\+?[0-9]{8,15}$.
+const AlumniBodySchema = z.object({
+  name: z.string().trim().min(2, "Name must be at least 2 characters").max(120),
+  email: z.email("Invalid email address"),
+  phone: z
+    .string()
+    .transform((v) => v.replace(/\D/g, ""))
+    .transform((v) => (v.length === 10 ? `91${v}` : v))
+    .refine((v) => /^\d{8,15}$/.test(v), "Invalid phone number"),
+  yearOfPassing: z.coerce.string().regex(/^\d{4}$/, "Must be a 4-digit year"),
+  size: z.string().max(10).optional().nullable(),
+});
 
 export default alumni;
