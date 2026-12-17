@@ -139,6 +139,3 @@ This server builds on the [Technika 25 server](https://github.com/ikrishagarwal/
 
 - [KK](https://github.com/KK301-DEBUG): Technika 27
 
-## License
-
-CC BY-NC-SA 4.0
