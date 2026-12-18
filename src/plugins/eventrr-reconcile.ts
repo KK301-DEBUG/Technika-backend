@@ -18,8 +18,11 @@ const reconcile: FastifyPluginAsync = async (fastify): Promise<void> => {
     if (running) return;
     running = true;
     try {
-      const changed = await reconcilePendingAlumni(eventrr.syncBooking);
+      const { changed, failed } = await reconcilePendingAlumni(eventrr.syncBooking);
       if (changed) fastify.log.info({ changed }, "Eventrr reconcile: alumni payments updated");
+      for (const { bookingId, error } of failed) {
+        fastify.log.warn({ err: error, booking: bookingId }, "Eventrr reconcile: booking check failed");
+      }
     } catch (error) {
       fastify.log.warn({ err: error }, "Eventrr reconcile failed");
     } finally {

@@ -1,9 +1,12 @@
 import Fastify, { FastifyInstance, FastifyServerOptions } from "fastify";
 import cors from "@fastify/cors";
+import rateLimit from "@fastify/rate-limit";
 import Sentry from "@sentry/node";
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { AuthUser } from "./lib/auth";
+import { HttpError } from "./lib/utils";
+import { FRONT_END_BASE_URL } from "./constants";
 
 export interface AppOptions extends FastifyServerOptions {}
 
@@ -26,10 +29,23 @@ const options: AppOptions = {
 
 const app: FastifyInstance = Fastify(options);
 
+// Only the frontend may call the API from a browser (plus localhost outside
+// production). Auth is a bearer token, so no credentials/cookies are needed.
+const allowedOrigin = new URL(FRONT_END_BASE_URL).origin;
+const LOCALHOST = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
+export const isAllowedOrigin = (origin: string) =>
+  origin === allowedOrigin || (process.env.NODE_ENV !== "production" && LOCALHOST.test(origin));
+
 app.register(cors, {
-  origin: "*",
+  origin: (origin, cb) => cb(null, !origin || isAllowedOrigin(origin)),
   methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-  credentials: true,
+});
+
+// Opt-in per route (`config.rateLimit`); runs after auth so it can key on the user.
+app.register(rateLimit, {
+  global: false,
+  hook: "preHandler",
+  keyGenerator: (request) => ((request as any).user as AuthUser | null)?.id ?? request.ip,
 });
 
 app.setErrorHandler((error, request, reply) => {
@@ -55,22 +71,20 @@ app.setErrorHandler((error, request, reply) => {
           route: request.url,
           method: request.method,
           headers: headers,
-          query: request.query,
-          params: request.params,
-          body: request.body,
-          user: {
-            uid: user?.id || "unauthenticated",
-            email: user?.email || "unauthenticated",
-          },
+          // No body or email: they carry names, emails and phone numbers.
+          user: { uid: user?.id || "unauthenticated" },
         },
       });
     }
   }
 
-  return reply.code(err.statusCode || 500).send({
+  // 5xx: only our own HttpError messages are written for users; anything else
+  // (e.g. Supabase errors) may leak internals, so it gets a generic message.
+  const expose = code < 500 || error instanceof HttpError;
+  return reply.code(code).send({
     error: true,
-    message: err.message || "Internal Server Error",
-    details: err.error || {},
+    message: (expose && err.message) || "Internal Server Error",
+    details: (expose && err.error) || {},
   });
 });
 

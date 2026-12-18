@@ -4,21 +4,23 @@ This repository contains the server-side code for Technika 27. The server is bui
 
 ## Endpoints
 
-All endpoints except the root and webhook endpoints need the user's Supabase access token as `Authorization: Bearer <token>`.
+All endpoints except `/`, `/health` and the webhooks need the user's Supabase access token as `Authorization: Bearer <token>`.
 
 ### Root
 
 - `GET /`: Welcome message.
 - `GET /health`: Health check.
-- `GET /isBitEmail/:email`: Check whether an email belongs to a BIT Patna student. Returns `{ success: true, isBitEmail: boolean }`. No auth needed.
+- `GET /isBitEmail/:email`: Check whether your own email belongs to a BIT Patna student. Returns `{ success: true, isBitEmail: boolean }`. Signed in; 403 for any other email.
 
 ### Alumni
 
 Paid through [Eventrr](https://eventrr-api-staging.onrender.com/docs/api/). The price is the `ticket_price` of the Eventrr event set in `EVENTRR_ALUMNI_EVENT_ID`.
 
-- `POST /alumni/register`: Register as an alumni. Body `{ name, email, phone, yearOfPassing, size }`. Returns `{ status: "pending_payment", bookingId, paymentUrl }` (open `paymentUrl` to pay) or `{ status: "confirmed" }`. Calling it again resumes the same booking and refreshes an expired link.
-- `GET /alumni/status`: Get your alumni registration status (`pending_payment | confirmed | failed`, 404 = unregistered). Pending payments are re-checked with Eventrr.
-- `GET /alumni/qr`: Return the QR value of your paid alumni ticket.
+- `POST /alumni/register`: Register as an alumni. Body `{ name, phone, yearOfPassing, size }`. The ticket email is always the signed-in account's (a body `email` is ignored). `yearOfPassing` is 1955 to the current year. Rate limit: 10/min per user. Returns `{ status: "pending_payment", bookingId, paymentUrl }` (open `paymentUrl` to pay) or `{ status: "confirmed" }`. Calling it again resumes the same booking and refreshes an expired link.
+- `GET /alumni/status`: Get your alumni registration status (`pending_payment | confirmed | failed`, 404 = unregistered). Pending payments are re-checked with Eventrr. Rate limit: 30/min per user.
+- `GET /alumni/qr`: Return the QR value of your paid alumni ticket. Rate limit: 30/min per user.
+
+Alumni responses are sent with `Cache-Control: no-store`. Registering again: paid → `confirmed`; unpaid → always the same booking with a fresh link (if the link can't be refreshed, a 502 "Payment link unavailable, try again." and the next try reuses it); only a booking cancelled on Eventrr is replaced by a new one. A payable booking is never replaced, so no payment can be orphaned.
 
 ### Eventrr
 
@@ -66,6 +68,17 @@ Paid through [Eventrr](https://eventrr-api-staging.onrender.com/docs/api/). The 
 - `GET /event/registered`: Get all the events you registered for, as `{ events: { [eventId]: status } }`. Used by the delegate portal for the discounted fee.
 
   > **Note:** Reads the `event_registrations (user_id, event_id, status)` table and returns `{}` until that table exists.
+
+## Security notes
+
+- CORS allows only `FRONT_END_BASE_URL` (and `localhost` when `NODE_ENV` is not `production`).
+- 5xx responses carry a generic message unless thrown as `HttpError`; details are only in the server logs.
+- Sentry never receives request bodies or emails.
+- `axios` is pinned to `^1.22.0` via `pnpm.overrides` (cashfree-pg 4.x ships a vulnerable 1.7.7).
+
+## Tests
+
+`pnpm test` runs the alumni tests against in-memory fakes of Supabase and Eventrr (no network or keys needed).
 
 ## Database
 

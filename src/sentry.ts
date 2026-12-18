@@ -8,7 +8,13 @@ const sentryEnabled =
 if (sentryEnabled) {
   Sentry.init({
     dsn: process.env.SENTRY_DSN,
-    sendDefaultPii: true,
+    // Request bodies hold names, emails and phone numbers: never send them.
+    sendDefaultPii: false,
+    integrations: [Sentry.httpIntegration({ maxIncomingRequestBodySize: "none" })],
+    beforeSend(event) {
+      if (event.request) delete event.request.data;
+      return event;
+    },
     tracesSampleRate: 1.0,
     enableLogs: true,
   });

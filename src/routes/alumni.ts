@@ -19,6 +19,8 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
   fastify.decorateRequest("user", null);
 
   fastify.addHook("onRequest", async (request, reply) => {
+    // Responses hold personal details, payment links and ticket QR codes.
+    reply.header("Cache-Control", "no-store");
     const user = await validateAuthToken(request).catch(() => null);
     if (!user) {
       return reply.code(401).send({ error: true, message: "Unauthorized" });
@@ -28,10 +30,11 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
 
   /**
    * Register as alumni and get a payment link.
-   * Body: { name, email, phone, yearOfPassing, size }
+   * Body: { name, phone, yearOfPassing, size }. The email is always the
+   * signed-in account's (Eventrr mails the ticket there); a body `email` is ignored.
    * Returns { status: "pending_payment", bookingId, paymentUrl } or { status: "confirmed" }.
    */
-  fastify.post("/alumni/register", async function (request, reply) {
+  fastify.post("/alumni/register", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
     const parsed = AlumniBodySchema.safeParse(request.body);
     if (!parsed.success) {
@@ -40,7 +43,9 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
     }
     if (!ALUMNI_EVENT_ID) throw new HttpError(503, "Alumni payments are not configured yet.");
 
-    const { name, email, phone, yearOfPassing, size } = parsed.data;
+    const { name, phone, yearOfPassing, size } = parsed.data;
+    const email = user.email?.trim().toLowerCase();
+    if (!email) throw new HttpError(400, "Your account has no email address. Please sign in with email.");
     const details = {
       full_name: name,
       email,
@@ -55,20 +60,28 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
       return { status: PaymentStatus.Confirmed, message: "Already registered successfully" };
     }
 
-    // Resume an existing booking when it can still be paid.
+    // Registered before: paid → done; unpaid → always the same booking.
     if (row?.eventrr_booking_id) {
       const booking = await eventrr.syncBooking(row.eventrr_booking_id);
       const status = await applyAlumniBooking(booking);
       if (status === PaymentStatus.Confirmed) {
         return { status, message: "Already registered successfully" };
       }
-      const paymentUrl = status === PaymentStatus.PendingPayment ? await activePaymentUrl(booking) : "";
-      if (paymentUrl) {
+      if (status === PaymentStatus.PendingPayment) {
+        // A payable booking is never replaced, so a payment on it can't be
+        // orphaned. If its link can't be refreshed, the user simply retries.
+        const paymentUrl = await activePaymentUrl(booking).catch((err) => {
+          request.log.warn({ err, booking: booking.id }, "Eventrr: payment link refresh failed");
+          return "";
+        });
+        if (!paymentUrl) throw new HttpError(502, "Payment link unavailable, try again.");
         await supabase.from("alumni_registrations").update(details).eq("id", row.id);
         return { status, bookingId: booking.id, paymentUrl };
       }
-      // Cancelled or no link: start over with a fresh registration row.
-      await supabase.from("alumni_registrations").delete().eq("id", row.id);
+      // Cancelled on Eventrr: it can never be paid, so start over with a fresh
+      // row (Eventrr keeps reference_id unique per event, even after a cancel).
+      const { error } = await supabase.from("alumni_registrations").delete().eq("id", row.id);
+      if (error) throw new Error(`Failed to reset registration: ${error.message}`);
       row = null;
     }
 
@@ -106,7 +119,13 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
       `alumni-${row.id}`,
     );
 
-    await supabase.from("alumni_registrations").update({ eventrr_booking_id: booking.id }).eq("id", row.id);
+    // Must be saved, or the webhook/reconcile can't find this booking. On
+    // failure a retry gets the same booking back (same idempotency key).
+    const { error: linkError } = await supabase
+      .from("alumni_registrations")
+      .update({ eventrr_booking_id: booking.id })
+      .eq("id", row.id);
+    if (linkError) throw new Error(`Failed to link booking: ${linkError.message}`);
 
     if (booking.status === "paid") {
       await applyAlumniBooking(booking);
@@ -114,14 +133,15 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
     }
     if (!booking.payment_link?.url) booking = await eventrr.checkout(booking.id);
     if (!booking.payment_link?.url) {
-      throw new HttpError(502, booking.payment_link_error?.message || "Could not create a payment link. Please try again.");
+      request.log.warn({ booking: booking.id, linkError: booking.payment_link_error }, "Eventrr: no payment link");
+      throw new HttpError(502, "Could not create a payment link. Please try again.");
     }
 
     return { status: PaymentStatus.PendingPayment, bookingId: booking.id, paymentUrl: booking.payment_link.url };
   });
 
   /** Registration status; pending payments are re-checked with Eventrr. */
-  fastify.get("/alumni/status", async function (request, reply) {
+  fastify.get("/alumni/status", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
     const row = await getRegistration(user.id);
 
@@ -153,7 +173,7 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /** QR value of the paid alumni ticket, for entry scanning. */
-  fastify.get("/alumni/qr", async function (request, reply) {
+  fastify.get("/alumni/qr", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
     const row = await getRegistration(user.id);
 
@@ -188,13 +208,16 @@ async function getRegistration(userId: string): Promise<AlumniRow | null> {
 // to satisfy Eventrr's ^\+?[0-9]{8,15}$.
 const AlumniBodySchema = z.object({
   name: z.string().trim().min(2, "Name must be at least 2 characters").max(120),
-  email: z.email("Invalid email address"),
+  email: z.unknown().optional(), // ignored: the account email is used
   phone: z
     .string()
     .transform((v) => v.replace(/\D/g, ""))
     .transform((v) => (v.length === 10 ? `91${v}` : v))
     .refine((v) => /^\d{8,15}$/.test(v), "Invalid phone number"),
-  yearOfPassing: z.coerce.string().regex(/^\d{4}$/, "Must be a 4-digit year"),
+  yearOfPassing: z.coerce
+    .string()
+    .regex(/^\d{4}$/, "Must be a 4-digit year")
+    .refine((v) => Number(v) >= 1955 && Number(v) <= new Date().getFullYear(), "Enter a valid year of passing"),
   size: z.string().max(10).optional().nullable(),
 });
 

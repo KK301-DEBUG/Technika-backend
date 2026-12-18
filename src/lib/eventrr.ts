@@ -72,10 +72,15 @@ async function call<T>(method: string, path: string, body?: unknown, idempotency
   if (!resp.ok) {
     const err = data?.error ?? {};
     // 4xx from Eventrr on our own request is still our upstream failing → 502.
-    throw new HttpError(resp.status === 404 ? 404 : 502, err.message || `Payment service error (${resp.status})`, {
-      code: err.code,
-      request_id: err.request_id,
-    });
+    // Eventrr's own message is kept for logs only, never sent to the user.
+    const status = resp.status === 404 ? 404 : 502;
+    throw Object.assign(
+      new HttpError(status, status === 404 ? "Booking not found." : "The payment service failed. Please try again.", {
+        code: err.code,
+        request_id: err.request_id,
+      }),
+      { upstreamStatus: resp.status, upstreamMessage: err.message },
+    );
   }
   return data as T;
 }
