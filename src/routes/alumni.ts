@@ -140,6 +140,33 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
     return { status: PaymentStatus.PendingPayment, bookingId: booking.id, paymentUrl: booking.payment_link.url };
   });
 
+  /**
+   * Manual refresh of an existing booking: syncs the payment with Eventrr
+   * (a paid booking is saved as confirmed) and, if still unpaid, issues a
+   * fresh payment link. Returns { status, paymentUrl? }.
+   */
+  fastify.post("/alumni/refresh", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async function (request, reply) {
+    const user = request.getDecorator<AuthUser>("user");
+    const row = await getRegistration(user.id);
+    if (!row?.eventrr_booking_id) {
+      reply.status(404);
+      return { error: true, message: "No booking yet. Please create a booking." };
+    }
+    if (row.payment_status === PaymentStatus.Confirmed) return { status: PaymentStatus.Confirmed };
+
+    const booking = await eventrr.syncBooking(row.eventrr_booking_id);
+    const status = await applyAlumniBooking(booking);
+    if (status !== PaymentStatus.PendingPayment) return { status };
+
+    const refreshed = await eventrr.checkout(booking.id);
+    const paymentUrl = refreshed.payment_link?.url;
+    if (!paymentUrl) {
+      request.log.warn({ booking: booking.id, linkError: refreshed.payment_link_error }, "Eventrr: no payment link");
+      throw new HttpError(502, "Payment link unavailable, try again.");
+    }
+    return { status, bookingId: booking.id, paymentUrl };
+  });
+
   /** Registration status; pending payments are re-checked with Eventrr. */
   fastify.get("/alumni/status", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
