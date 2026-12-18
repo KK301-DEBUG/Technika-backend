@@ -10,7 +10,7 @@ All endpoints except the root and webhook endpoints need the user's Supabase acc
 
 - `GET /`: Welcome message.
 - `GET /health`: Health check.
-- `GET /isBitEmail/:email`: Check whether an email belongs to a BIT Patna student.
+- `GET /isBitEmail/:email`: Check whether an email belongs to a BIT Patna student. Returns `{ success: true, isBitEmail: boolean }`. No auth needed.
 
 ### Alumni
 
@@ -69,7 +69,13 @@ Paid through [Eventrr](https://eventrr-api-staging.onrender.com/docs/api/). The 
 
 ## Database
 
-Run the SQL files in `supabase/migrations/` in order on your Supabase project. `004_delegate_portal.sql` creates the `delegate_groups` and `delegate_registrations` tables. It is the same file as the frontend's `20261209000001_delegate_portal.sql` and is safe to run twice.
+Run the SQL files in `supabase/migrations/` in order on your Supabase project:
+
+1. `001_alumni_registrations.sql`: alumni registration table.
+2. `002_registrations.sql`: event registrations, read by `GET /event/registered`.
+3. `003_contact_submissions.sql`: contact form submissions.
+4. `004_delegate_portal.sql`: creates the `delegate_groups` and `delegate_registrations` tables. It is the same file as the frontend's `20261209000001_delegate_portal.sql` and is safe to run twice.
+5. `005_alumni_eventrr.sql`: links each alumni registration to its Eventrr booking. The old Cashfree columns are kept and nullable for historic rows.
 
 ## Technologies Used
 
@@ -82,7 +88,7 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project. `
 
 ## Setup Instructions
 
-1. Install Node.js 18+ and pnpm if you haven't already.
+1. Install Node.js 20+ (required by Fastify 5) and pnpm 10 (the repo pins `pnpm@10.6.2`).
 2. Run `pnpm install`.
 3. Make a copy of `.env.example` and rename it to `.env`. Fill in the required environment variables (see below).
 4. Run the migrations in `supabase/migrations/` on your Supabase project.
@@ -111,7 +117,7 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project. `
 
 ### Frontend go-live
 
-In the frontend's Vercel project, set `NEXT_PUBLIC_DELEGATE_PORTAL=open` and `NEXT_PUBLIC_DELEGATE_API_URL=<this server's BASE_URL>`. In the Cashfree dashboard, enable Payment Links for the same app ID.
+In the frontend's Vercel project, set `NEXT_PUBLIC_DELEGATE_PORTAL=open` and `NEXT_PUBLIC_DELEGATE_API_URL=<this server's BASE_URL>`. <!-- TODO: verify these names; the current Technika 27 frontend reads NEXT_PUBLIC_API_URL / NEXT_PUBLIC_API_BASE_URL. --> In the Cashfree dashboard, enable Payment Links for the same app ID.
 
 ## Important Information
 
