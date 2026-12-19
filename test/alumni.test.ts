@@ -52,6 +52,10 @@ function supabaseFetch(url: URL, init: RequestInit): Response {
     const user = users[(headers.get("authorization") ?? "").slice(7)];
     return user ? json({ ...user, aud: "authenticated", role: "authenticated", user_metadata: {} }) : json({ msg: "bad jwt" }, 401);
   }
+  // Eligibility lookups (BIT flag, delegate pass): nobody has either here.
+  if (["/rest/v1/profiles", "/rest/v1/delegate_registrations"].includes(url.pathname)) {
+    return (headers.get("accept") ?? "").includes("vnd.pgrst.object") ? json({ code: "PGRST116", message: "no rows" }, 406) : json([]);
+  }
   assert.equal(url.pathname, "/rest/v1/alumni_registrations");
   if (dbFailNext) {
     dbFailNext = false;

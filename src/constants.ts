@@ -10,9 +10,3 @@ export enum PaymentStatus {
   Failed = "failed",
   PendingPayment = "pending_payment",
 }
-
-// Delegate pass pricing (in INR, incl. convenience fee & GST).
-// Must match `fees` in the frontend's src/lib/delegate/config.ts.
-export const DELEGATE_FEE = 499;
-/** Solo pass for users holding a confirmed event registration. */
-export const DELEGATE_FEE_WITH_EVENTS = 399;
