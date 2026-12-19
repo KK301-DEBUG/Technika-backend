@@ -89,6 +89,7 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 3. `003_contact_submissions.sql`: contact form submissions.
 4. `004_delegate_portal.sql`: creates the `delegate_groups` and `delegate_registrations` tables. It is the same file as the frontend's `20261209000001_delegate_portal.sql` and is safe to run twice.
 5. `005_alumni_eventrr.sql`: links each alumni registration to its Eventrr booking. The old Cashfree columns are kept and nullable for historic rows.
+6. `006_drop_alumni_merchandise_size.sql`: drops the alumni `merchandise_size` column (the kit size field was removed).
 
 ## Technologies Used
 
