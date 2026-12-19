@@ -9,7 +9,6 @@ export interface AlumniRow {
   email: string;
   phone: string;
   year_of_passing: string;
-  merchandise_size: string | null;
   payment_status: PaymentStatus;
   eventrr_booking_id: string | null;
 }

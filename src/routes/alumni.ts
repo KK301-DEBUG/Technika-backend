@@ -30,7 +30,7 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
 
   /**
    * Register as alumni and get a payment link.
-   * Body: { name, phone, yearOfPassing, size }. The email is always the
+   * Body: { name, phone, yearOfPassing }. The email is always the
    * signed-in account's (Eventrr mails the ticket there); a body `email` is ignored.
    * Returns { status: "pending_payment", bookingId, paymentUrl } or { status: "confirmed" }.
    */
@@ -43,7 +43,7 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
     }
     if (!ALUMNI_EVENT_ID) throw new HttpError(503, "Alumni payments are not configured yet.");
 
-    const { name, phone, yearOfPassing, size } = parsed.data;
+    const { name, phone, yearOfPassing } = parsed.data;
     const email = user.email?.trim().toLowerCase();
     if (!email) throw new HttpError(400, "Your account has no email address. Please sign in with email.");
     const details = {
@@ -51,7 +51,6 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
       email,
       phone,
       year_of_passing: yearOfPassing,
-      merchandise_size: size || null,
       updated_at: new Date().toISOString(),
     };
 
@@ -111,7 +110,7 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
         // Eventrr keeps reference_id unique per event even after a cancel, so
         // use the registration row (new row = new booking); user_id is in metadata.
         reference_id: `alumni:${row.id}`,
-        metadata: { kind: "alumni", user_id: user.id, year_of_passing: yearOfPassing, size: size || "" },
+        metadata: { kind: "alumni", user_id: user.id, year_of_passing: yearOfPassing },
         // Eventrr rejects non-https callbacks (e.g. http://localhost in dev).
         ...(FRONT_END_BASE_URL.startsWith("https://") && { callback_url: `${FRONT_END_BASE_URL}/alumni` }),
         link_expires_in_minutes: 120,
@@ -192,7 +191,6 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
         email: row.email,
         phone: row.phone,
         yearOfPassing: row.year_of_passing,
-        size: row.merchandise_size,
       },
       ...(row.eventrr_booking_id && { bookingId: row.eventrr_booking_id }),
       ...(paymentUrl && { paymentUrl }),
@@ -245,7 +243,6 @@ const AlumniBodySchema = z.object({
     .string()
     .regex(/^\d{4}$/, "Must be a 4-digit year")
     .refine((v) => Number(v) >= 1955 && Number(v) <= new Date().getFullYear(), "Enter a valid year of passing"),
-  size: z.string().max(10).optional().nullable(),
 });
 
 export default alumni;
