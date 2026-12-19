@@ -16,15 +16,16 @@ All endpoints except `/`, `/health` and the webhooks need the user's Supabase ac
 
 Paid through [Eventrr](https://eventrr-api-staging.onrender.com/docs/api/). The price is the `ticket_price` of the Eventrr event set in `EVENTRR_ALUMNI_EVENT_ID`.
 
-- `POST /alumni/register`: Register as an alumni. Body `{ name, phone, yearOfPassing, size }`. The ticket email is always the signed-in account's (a body `email` is ignored). `yearOfPassing` is 1955 to the current year. Rate limit: 10/min per user. Returns `{ status: "pending_payment", bookingId, paymentUrl }` (open `paymentUrl` to pay) or `{ status: "confirmed" }`. Calling it again resumes the same booking and refreshes an expired link.
-- `GET /alumni/status`: Get your alumni registration status (`pending_payment | confirmed | failed`, 404 = unregistered). Pending payments are re-checked with Eventrr. Rate limit: 30/min per user.
+- `POST /alumni/register`: Register as an alumni. Body `{ name, phone, yearOfPassing }`. The ticket email is always the signed-in account's (a body `email` is ignored). `yearOfPassing` is 1955 to the current year. Rate limit: 10/min per user. Returns `{ status: "pending_payment", bookingId, paymentUrl }` (open `paymentUrl` to pay) or `{ status: "confirmed" }`. Calling it again resumes the same booking and refreshes an expired link.
+- `GET /alumni/status`: Get your alumni registration status (`pending_payment | confirmed | failed`, 404 = unregistered). Reads saved status from Supabase. Rate limit: 30/min per user.
+- `POST /alumni/refresh`: Send `{"action":"status"}` to check payment with Eventrr, or `{"action":"resume"}` to continue checkout on the existing booking. Resume reuses a valid link. Rate limit: 10/min per user.
 - `GET /alumni/qr`: Return the QR value of your paid alumni ticket. Rate limit: 30/min per user.
 
-Alumni responses are sent with `Cache-Control: no-store`. Registering again: paid → `confirmed`; unpaid → always the same booking with a fresh link (if the link can't be refreshed, a 502 "Payment link unavailable, try again." and the next try reuses it); only a booking cancelled on Eventrr is replaced by a new one. A payable booking is never replaced, so no payment can be orphaned.
+Alumni responses are sent with `Cache-Control: no-store`. Registering again: paid → `confirmed`; unpaid → always the same booking, reusing a valid link (if the link can't be refreshed, a 502 "Payment link unavailable, try again." and the next try reuses it); only a booking cancelled on Eventrr is replaced by a new one. A payable booking is never replaced, so no payment can be orphaned.
 
 ### Eventrr
 
-- `POST /eventrr/webhook`: Webhook endpoint for Eventrr to notify us about booking and payment changes. Set it as the workspace `webhook_url` (`${BASE_URL}/eventrr/webhook`, must be public https). Requests are verified with `EVENTRR_WEBHOOK_SECRET`. Without a webhook, statuses still update on every status read, and a background check (`src/plugins/eventrr-reconcile.ts`) re-checks pending alumni bookings with Eventrr every 2 minutes, so paid registrations are confirmed even if no webhook arrives.
+- `POST /eventrr/webhook`: Webhook endpoint for Eventrr to notify us about booking and payment changes. Set it as the workspace `webhook_url` (`${BASE_URL}/eventrr/webhook`, must be public https). Requests are verified with `EVENTRR_WEBHOOK_SECRET`. Manual refresh checks Eventrr on demand. Background reconciliation (`src/plugins/eventrr-reconcile.ts`) checks recent pending bookings in rotating batches every two minutes. Page loads read saved status from Supabase.
 
 ### Delegate
 
@@ -65,9 +66,11 @@ Alumni responses are sent with `Cache-Control: no-store`. Registering again: pai
 
 ### Events
 
-- `GET /event/registered`: Get all the events you registered for, as `{ events: { [eventId]: status } }`. Used by the delegate portal for the discounted fee.
+- `GET /event/registration-status`: Load `{ eligible, events }` for the signed-in user in one database request. Eligible users have a verified BIT Patna student email or a confirmed alumni, solo delegate, or group delegate pass.
+- `POST /event/:eventId/register`: Check eligibility and save a confirmed registration in one database request. Returns `{ status: "confirmed" }` on success, including repeat requests for the same event. Returns 403 for ineligible accounts and 404 for unknown event slugs. Rate limit: 60/min per user.
+- `GET /event/registered`: Read the user's registered events as `{ success, events: { [eventId]: status } }`. Used by the profile and the delegate discount.
 
-  > **Note:** Reads the `event_registrations (user_id, event_id, status)` table and returns `{}` until that table exists.
+These endpoints use Supabase for eligibility and registration. Deploy after applying migrations 007 and 008.
 
 ## Security notes
 
@@ -78,18 +81,20 @@ Alumni responses are sent with `Cache-Control: no-store`. Registering again: pai
 
 ## Tests
 
-`pnpm test` runs the alumni tests against in-memory fakes of Supabase and Eventrr (no network or keys needed).
+`pnpm test` runs the alumni payment and free event signup tests against in-memory fakes of Supabase and Eventrr (no network or keys needed).
 
 ## Database
 
 Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 
 1. `001_alumni_registrations.sql`: alumni registration table.
-2. `002_registrations.sql`: event registrations, read by `GET /event/registered`.
+2. `002_registrations.sql`: legacy general registration table.
 3. `003_contact_submissions.sql`: contact form submissions.
 4. `004_delegate_portal.sql`: creates the `delegate_groups` and `delegate_registrations` tables. It is the same file as the frontend's `20261209000001_delegate_portal.sql` and is safe to run twice.
 5. `005_alumni_eventrr.sql`: links each alumni registration to its Eventrr booking. The old Cashfree columns are kept and nullable for historic rows.
 6. `006_drop_alumni_merchandise_size.sql`: drops the alumni `merchandise_size` column (the kit size field was removed).
+7. `007_event_registrations.sql`: stores one confirmed free signup per account and event for `GET /event/registered`. Apply it before deploying the event signup routes.
+8. `008_optimize_event_eligibility.sql`: reads eligibility and registrations in one database request and checks eligibility in the signup statement. Apply it before deploying the signup API.
 
 ## Technologies Used
 

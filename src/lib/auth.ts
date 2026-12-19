@@ -4,6 +4,7 @@ import { supabase } from "./supabase";
 export interface AuthUser {
   id: string;
   email?: string;
+  emailConfirmed?: boolean;
   phone?: string;
   role?: string;
   user_metadata?: Record<string, any>;
@@ -24,6 +25,7 @@ export async function validateAuthToken(request: FastifyRequest): Promise<AuthUs
     return {
       id: data.user.id,
       email: data.user.email,
+      emailConfirmed: Boolean(data.user.email_confirmed_at),
       phone: data.user.phone,
       role: data.user.role,
       user_metadata: data.user.user_metadata,

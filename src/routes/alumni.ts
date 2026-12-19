@@ -10,8 +10,7 @@ import { HttpError } from "../lib/utils";
 /**
  * Alumni registration, paid through Eventrr.
  * The price is the `ticket_price` of the Eventrr event EVENTRR_ALUMNI_EVENT_ID.
- * Payment updates arrive via POST /eventrr/webhook and are also re-checked
- * on every status read.
+ * Payment updates arrive via POST /eventrr/webhook and can be checked on demand.
  */
 const ALUMNI_EVENT_ID = process.env.EVENTRR_ALUMNI_EVENT_ID || "";
 
@@ -139,34 +138,32 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
     return { status: PaymentStatus.PendingPayment, bookingId: booking.id, paymentUrl: booking.payment_link.url };
   });
 
-  /**
-   * Manual refresh of an existing booking: syncs the payment with Eventrr
-   * (a paid booking is saved as confirmed) and, if still unpaid, issues a
-   * fresh payment link. Returns { status, paymentUrl? }.
-   */
-  fastify.post("/alumni/refresh", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async function (request, reply) {
+  /** Check the current payment, optionally resuming checkout on the same booking. */
+  fastify.post("/alumni/refresh", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
+    const action = z.object({ action: z.enum(["status", "resume"]).default("resume") }).safeParse(request.body ?? {});
+    if (!action.success) throw new HttpError(400, "Invalid payment action.");
+
     const row = await getRegistration(user.id);
-    if (!row?.eventrr_booking_id) {
-      reply.status(404);
-      return { error: true, message: "No booking yet. Please create a booking." };
-    }
-    if (row.payment_status === PaymentStatus.Confirmed) return { status: PaymentStatus.Confirmed };
+    if (!row) throw new HttpError(404, "No booking yet. Please create a booking.");
+    if (row.payment_status !== PaymentStatus.PendingPayment) return { status: row.payment_status };
+    if (!row.eventrr_booking_id) throw new HttpError(404, "No booking yet. Please create a booking.");
 
     const booking = await eventrr.syncBooking(row.eventrr_booking_id);
     const status = await applyAlumniBooking(booking);
-    if (status !== PaymentStatus.PendingPayment) return { status };
+    const result = {
+      status,
+      bookingId: booking.id,
+      ...(status === PaymentStatus.Confirmed && { ticketId: booking.tickets?.[0]?.id }),
+    };
+    if (status !== PaymentStatus.PendingPayment || action.data.action === "status") return result;
 
-    const refreshed = await eventrr.checkout(booking.id);
-    const paymentUrl = refreshed.payment_link?.url;
-    if (!paymentUrl) {
-      request.log.warn({ booking: booking.id, linkError: refreshed.payment_link_error }, "Eventrr: no payment link");
-      throw new HttpError(502, "Payment link unavailable, try again.");
-    }
-    return { status, bookingId: booking.id, paymentUrl };
+    const paymentUrl = await activePaymentUrl(booking);
+    if (!paymentUrl) throw new HttpError(502, "Payment link unavailable, try again.");
+    return { ...result, paymentUrl };
   });
 
-  /** Registration status; pending payments are re-checked with Eventrr. */
+  /** Read the latest saved status. Webhooks and reconciliation keep it current. */
   fastify.get("/alumni/status", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
     const row = await getRegistration(user.id);
@@ -176,16 +173,8 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
       return { status: "unregistered" };
     }
 
-    let status = row.payment_status;
-    let paymentUrl = "";
-    if (status !== PaymentStatus.Confirmed && row.eventrr_booking_id) {
-      const booking = await eventrr.syncBooking(row.eventrr_booking_id);
-      status = await applyAlumniBooking(booking);
-      if (status === PaymentStatus.PendingPayment) paymentUrl = await activePaymentUrl(booking).catch(() => "");
-    }
-
     return {
-      status,
+      status: row.payment_status,
       details: {
         name: row.full_name,
         email: row.email,
@@ -193,7 +182,6 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
         yearOfPassing: row.year_of_passing,
       },
       ...(row.eventrr_booking_id && { bookingId: row.eventrr_booking_id }),
-      ...(paymentUrl && { paymentUrl }),
     };
   });
 

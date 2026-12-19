@@ -18,13 +18,15 @@ delete process.env.SENTRY_DSN;
 
 /* ── Fake Supabase ─────────────────────────────────────────────── */
 type Row = Record<string, any>;
-const users: Record<string, { id: string; email: string }> = {
+const users: Record<string, { id: string; email: string; email_confirmed_at?: string }> = {
   "tok-a": { id: "00000000-0000-0000-0000-00000000000a", email: "alice@example.com" },
   "tok-b": { id: "00000000-0000-0000-0000-00000000000b", email: "bob@example.com" },
   "tok-c": { id: "00000000-0000-0000-0000-00000000000c", email: "carol@example.com" },
   "tok-d": { id: "00000000-0000-0000-0000-00000000000d", email: "dave@example.com" },
   "tok-e": { id: "00000000-0000-0000-0000-00000000000e", email: "eve@example.com" },
 };
+const eventRows: Row[] = [];
+const delegateRows: Row[] = [];
 let rows: Row[] = [];
 let dbFailNext = false;
 let seq = 0;
@@ -51,6 +53,27 @@ function supabaseFetch(url: URL, init: RequestInit): Response {
   if (url.pathname === "/auth/v1/user") {
     const user = users[(headers.get("authorization") ?? "").slice(7)];
     return user ? json({ ...user, aud: "authenticated", role: "authenticated", user_metadata: {} }) : json({ msg: "bad jwt" }, 401);
+  }
+  if (url.pathname === "/rest/v1/event_registrations") {
+    assert.equal(init.method, "GET");
+    return json(eventRows.filter((row) => matches(row, url.searchParams)));
+  }
+  if (url.pathname.startsWith("/rest/v1/rpc/")) {
+    const { registrant_id, published_event_id, verified_bit_student } = JSON.parse(String(init.body));
+    const alumni = rows.find((row) => row.user_id === registrant_id);
+    const delegate = delegateRows.find((row) => row.user_id === registrant_id);
+    const delegateStatus = delegate?.kind === "group" ? delegate.delegate_groups?.payment_status : delegate?.payment_status;
+    const eligible = verified_bit_student || alumni?.payment_status === "confirmed" || delegateStatus === "confirmed";
+    const registrations = eventRows.filter((row) => row.user_id === registrant_id);
+    if (url.pathname.endsWith("/get_free_event_registration_status")) {
+      return json({ eligible, events: Object.fromEntries(registrations.map((row) => [row.event_id, row.status])) });
+    }
+
+    assert.ok(url.pathname.endsWith("/register_free_event"));
+    if (eligible && !registrations.some((row) => row.event_id === published_event_id)) {
+      eventRows.push({ user_id: registrant_id, event_id: published_event_id, status: "confirmed" });
+    }
+    return json(eligible);
   }
   assert.equal(url.pathname, "/rest/v1/alumni_registrations");
   if (dbFailNext) {
@@ -267,15 +290,50 @@ test("yearOfPassing must be a plausible year", async () => {
 test("alumni responses are no-store; QR works once paid", async () => {
   const id = rowOf("tok-a")!.eventrr_booking_id;
   pay(id);
-  const s = await app.inject({ url: "/alumni/status", headers: { authorization: "Bearer tok-a" } });
-  assert.equal(s.json().status, "confirmed");
+  const headers = { authorization: "Bearer tok-a" };
+  const start = calls.length;
+  const s = await app.inject({ url: "/alumni/status", headers });
+  assert.equal(s.json().status, "pending_payment");
   assert.equal(s.headers["cache-control"], "no-store");
+  assert.equal(calls.length, start);
+  const refresh = await app.inject({ method: "POST", url: "/alumni/refresh", headers, payload: { action: "status" } });
+  assert.equal(refresh.json().status, "confirmed");
+  assert.equal(rowOf("tok-a")!.payment_status, "confirmed");
+  assert.deepEqual(calls.slice(start), [`POST /v1/bookings/${id}/sync`]);
+  const saved = await app.inject({ url: "/alumni/status", headers });
+  assert.equal(saved.json().status, "confirmed");
+  assert.equal(calls.length, start + 1);
   const q = await app.inject({ url: "/alumni/qr", headers: { authorization: "Bearer tok-a" } });
   assert.equal(q.statusCode, 200, q.body);
   assert.equal(q.json().qrData, `QR-${id}`);
   assert.equal(q.headers["cache-control"], "no-store");
   const unauth = await app.inject({ url: "/alumni/qr" });
   assert.equal(unauth.statusCode, 401);
+});
+
+test("pending status checks do not start checkout, and resume reuses a usable link", async () => {
+  const headers = { authorization: "Bearer tok-d" };
+  const id = rowOf("tok-d")!.eventrr_booking_id;
+  const originalUrl = bookings.get(id)!.payment_link.url;
+  const refresh = (action: string) => app.inject({
+    method: "POST", url: "/alumni/refresh", headers, payload: { action },
+  });
+
+  const start = calls.length;
+  const status = await refresh("status");
+  assert.equal(status.statusCode, 200, status.body);
+  assert.deepEqual(status.json(), { status: "pending_payment", bookingId: id });
+  assert.deepEqual(calls.slice(start), [`POST /v1/bookings/${id}/sync`]);
+
+  const resume = await refresh("resume");
+  assert.equal(resume.json().paymentUrl, originalUrl);
+  assert.equal(calls.length, start + 2);
+
+  bookings.get(id)!.payment_link.expires_at = new Date(0).toISOString();
+  const renewal = await refresh("resume");
+  assert.ok(renewal.json().paymentUrl);
+  assert.notEqual(renewal.json().paymentUrl, originalUrl);
+  assert.deepEqual(calls.slice(start + 2), [`POST /v1/bookings/${id}/sync`, `POST /v1/bookings/${id}/checkout`]);
 });
 
 /* ── 4. Error leaks ────────────────────────────────────────────── */
@@ -289,7 +347,9 @@ test("5xx hides internal messages; deliberate HttpError messages still show", as
   // Eventrr upstream text is not forwarded either.
   const id = rowOf("tok-e")!.eventrr_booking_id;
   eventrrBehaviour.syncFails.add(id);
-  const r2 = await app.inject({ url: "/alumni/status", headers: { authorization: "Bearer tok-e" } });
+  const r2 = await app.inject({
+    method: "POST", url: "/alumni/refresh", headers: { authorization: "Bearer tok-e" }, payload: { action: "status" },
+  });
   assert.equal(r2.statusCode, 502);
   assert.equal(r2.json().message, "The payment service failed. Please try again.");
   assert.doesNotMatch(r2.body, /secret detail/);
@@ -371,4 +431,51 @@ test("rate limits are per user", async () => {
   let reg = 0;
   for (let i = 0; i < 11; i++) reg = (await register("tok-e", { ...body, yearOfPassing: "1990" })).statusCode;
   assert.equal(reg, 429);
+});
+
+test("free events require verified BIT email or a confirmed pass and save one row per user and event", async () => {
+  const verifiedAt = "2026-12-19T00:00:00Z";
+  const fixtures = [
+    { token: "bit", email: "btech15001.24@bitmesra.ac.in", email_confirmed_at: verifiedAt, allowed: true },
+    { token: "unverified", email: "15002.24@bitmesra.ac.in", allowed: false },
+    { token: "lookalike", email: "15002.24@bitmesra.ac.in.example.com", email_confirmed_at: verifiedAt, allowed: false },
+    { token: "alumni", email: "alumni@example.com", alumniStatus: "confirmed", allowed: true },
+    { token: "pending", email: "pending@example.com", alumniStatus: "pending_payment", allowed: false },
+    { token: "solo", email: "solo@example.com", delegate: { kind: "solo", payment_status: "confirmed" }, allowed: true },
+    { token: "group", email: "group@example.com", delegate: { kind: "group", payment_status: "pending", delegate_groups: { payment_status: "confirmed" } }, allowed: true },
+    { token: "unpaid-group", email: "unpaid@example.com", delegate: { kind: "group", payment_status: "pending", delegate_groups: { payment_status: "pending" } }, allowed: false },
+  ];
+  const paymentCallsBefore = calls.length;
+  for (const [index, fixture] of fixtures.entries()) {
+    const id = `10000000-0000-0000-0000-00000000000${index}`;
+    const { token, email, email_confirmed_at, alumniStatus, delegate, allowed } = fixture;
+    users[token] = { id, email, email_confirmed_at };
+    if (alumniStatus) rows.push({ user_id: id, payment_status: alumniStatus });
+    if (delegate) delegateRows.push({ user_id: id, ...delegate });
+    const headers = { authorization: `Bearer ${token}` };
+    const status = await app.inject({ url: "/event/registration-status", headers });
+    assert.deepEqual(status.json(), { eligible: allowed, events: {} }, token);
+
+    const result = await app.inject({ method: "POST", url: "/event/hackathon/register", headers });
+    assert.equal(result.statusCode, allowed ? 200 : 403, token);
+    if (allowed) {
+      const retry = await app.inject({ method: "POST", url: "/event/hackathon/register", headers });
+      assert.equal(retry.statusCode, 200, token);
+      assert.equal(eventRows.filter((row) => row.user_id === id).length, 1);
+    }
+    const profile = await app.inject({ url: "/event/registered", headers });
+    assert.deepEqual(profile.json().events, allowed ? { hackathon: "confirmed" } : {}, token);
+  }
+
+  assert.equal((await app.inject({ method: "POST", url: "/event/hackathon/register" })).statusCode, 401);
+  assert.equal((await app.inject({
+    method: "POST", url: "/event/unknown-event/register", headers: { authorization: "Bearer bit" },
+  })).statusCode, 404);
+  const alumniHeaders = { authorization: "Bearer alumni" };
+  const status = await app.inject({ url: "/event/registration-status", headers: alumniHeaders });
+  assert.equal(status.json().eligible, true);
+  rowOf("alumni")!.payment_status = "failed";
+  const stale = await app.inject({ method: "POST", url: "/event/robo-soccer/register", headers: alumniHeaders });
+  assert.equal(stale.statusCode, 403, "signup rechecks eligibility after a confirmed page response");
+  assert.equal(calls.length, paymentCallsBefore);
 });
