@@ -187,7 +187,7 @@ after(async () => {
   globalThis.fetch = realFetch;
 });
 
-const body = { name: "Alice A", email: "alice@example.com", phone: "9876543210", yearOfPassing: "2015", size: "M" };
+const body = { name: "Alice A", email: "alice@example.com", phone: "9876543210", yearOfPassing: "2015" };
 const register = (tok: string, b: object = body, headers: Record<string, string> = {}) =>
   app.inject({ method: "POST", url: "/alumni/register", headers: { authorization: `Bearer ${tok}`, ...headers }, payload: b });
 const rowOf = (tok: string) => rows.find((r) => r.user_id === users[tok].id);

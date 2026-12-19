@@ -22,9 +22,8 @@ export function isBitEmail(email: string | null | undefined): boolean {
   const normalized = (email ?? "").trim().toLowerCase();
   if (!normalized) return false;
   // BIT Patna roll-number emails, same rule as the frontend's src/lib/bit-email.ts:
-  // .2X batches: optional programme prefix, @bitmesra (or "birmesra") .ac.in;
-  // .1X batches: programme prefix required, @bitmesra.ac.in only.
-  if (/^(?:[a-z]*15\d{3}\.2\d@bi[tr]mesra|[a-z]+15\d{3}\.1\d@bitmesra)\.ac\.in$/.test(normalized)) return true;
+  // .2X batches only, optional programme prefix, @bitmesra.ac.in.
+  if (/^[a-z]*15\d{3}\.2\d@bitmesra\.ac\.in$/.test(normalized)) return true;
 
   return BIT_EMAILS.includes(normalized);
 }

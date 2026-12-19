@@ -93,7 +93,7 @@ export async function applyEventBooking(booking: Booking): Promise<PaymentStatus
   return status;
 }
 
-/** No-op while no event is open (migration 006 may not even be applied yet). */
+/** No-op while no event is open (migration 008 may not even be applied yet). */
 export const reconcilePendingEvents = async (sync: (id: string) => Promise<Booking>) =>
   CONFIG.size === 0
     ? { changed: 0, failed: [] }

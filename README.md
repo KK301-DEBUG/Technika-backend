@@ -81,7 +81,7 @@ Open events are set in `EVENTRR_EVENT_IDS`, a JSON map from the frontend event `
 EVENTRR_EVENT_IDS={"2":"evt_cp","17":"evt_solo_saga","31":"free"}
 ```
 
-Unlisted events are closed. A paid event costs its Eventrr `ticket_price`; pausing it on Eventrr closes it. Free events and BIT Patna students (roll-number email or `profiles.is_bit`) are confirmed with no payment. Run `supabase/migrations/006_event_registrations.sql` first.
+Unlisted events are closed. A paid event costs its Eventrr `ticket_price`; pausing it on Eventrr closes it. Free events and BIT Patna students (roll-number email or `profiles.is_bit`) are confirmed with no payment. Run `supabase/migrations/008_event_registrations.sql` first.
 
 - `GET /event/open` (public): `{ events: { [eventId]: { price } } }`. The price is in rupees: `0` means free, and `null` means unknown right now (shown at checkout). Cached for 5 min.
 - `POST /event/register`: Body `{ eventId, name, phone, college, teamName?, members?: string[] }`. Returns `{ status: "confirmed" }` or `{ status: "pending_payment", bookingId, paymentUrl }`. Calling it again resumes the same booking, like alumni. Rate limit: 10/min per user.
@@ -109,8 +109,9 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 3. `003_contact_submissions.sql`: contact form submissions.
 4. `004_delegate_portal.sql`: creates the `delegate_groups` and `delegate_registrations` tables. It is the same file as the frontend's `20261209000001_delegate_portal.sql` and is safe to run twice.
 5. `005_alumni_eventrr.sql`: links each alumni registration to its Eventrr booking. The old Cashfree columns are kept and nullable for historic rows.
-6. `006_event_registrations.sql`: event registrations (per user per event).
+6. `006_drop_alumni_merchandise_size.sql`: drops the alumni `merchandise_size` column (the kit size field was removed).
 7. `007_accommodation.sql`: accommodation bookings.
+8. `008_event_registrations.sql`: event registrations (per user per event). Only needed once events open.
 
 ## Technologies Used
 
