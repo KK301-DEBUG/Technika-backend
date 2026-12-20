@@ -77,12 +77,12 @@ Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVE
 ### Events
 
 - **BIT Patna students** (verified roll-number email or `profiles.is_bit`): every event free.
-- **Paid alumni or delegate pass:** every event free.
+- **Paid alumni or delegate pass:** solo events free (`SOLO_SLUGS`), other events at their fee.
 - **Everyone else:** pays the event's fee through Eventrr.
 
-Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS` in `src/lib/events.ts` in sync). Run migrations `008` and `009` first.
+Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS` and `SOLO_SLUGS` in `src/lib/events.ts` in sync). Run migrations `008` and `009` first.
 
-- `GET /event/registration-status`: `{ eligible, access: "all" | null, fees: { [slug]: rupees }, events: { [slug]: status } }`. `fees` is for this user: 0 = free, unlisted = closed. Pending payments are re-checked with Eventrr.
+- `GET /event/registration-status`: `{ eligible, access: "all" | "solo" | null, fees: { [slug]: rupees }, events: { [slug]: status } }`. `fees` is for this user: 0 = free, unlisted = closed. Pending payments are re-checked with Eventrr.
 - `POST /event/:slug/register`: body `{ name, phone }` for paid events (a pending one may resend it empty). Returns `{ status: "confirmed" }` or `{ status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown slug.
 - `GET /event/registered`: `{ events: { [slug]: status } }` (dashboard, common room).
 
@@ -168,7 +168,7 @@ src/
 ├── lib/
 │   ├── auth.ts     # Supabase token validation
 │   ├── supabase.ts # Supabase client initialization
-│   ├── events.ts   # Event registration (free for BIT/passes, Eventrr fees for others)
+│   ├── events.ts   # Event registration (free BIT / solo passes, Eventrr fees for others)
 │   ├── delegate.ts # Delegate booking state (solo + group)
 │   ├── accommodation.ts # Accommodation booking state
 │   ├── reconcile.ts # Shared pending-payment re-check

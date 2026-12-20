@@ -1,7 +1,7 @@
 /**
- * Event registration: verified BIT Patna students and paid alumni/delegate
- * pass holders register free; everyone else pays through Eventrr. Real app,
- * `fetch` stubbed with an in-memory Supabase and Eventrr. Run: pnpm test
+ * Event registration: verified BIT free, pass holders free for solo events,
+ * everyone else pays through Eventrr. Real app, `fetch` stubbed with an
+ * in-memory Supabase and Eventrr. Run: pnpm test
  */
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -159,21 +159,29 @@ const rowOf = (tok: string, slug: string) =>
   tables.event_registrations.find((r) => r.user_id === users[tok].id && r.event_slug === slug);
 const details = { name: "Alice A", phone: "98765 43210" };
 
-test("registration-status: fees per user (BIT and pass holders all free, others pay)", async () => {
+test("registration-status: fees per user (BIT all free, pass solo free, others pay)", async () => {
   const status = async (tok: string) => {
     const r = await call(tok, "GET", "/event/registration-status");
     assert.equal(r.statusCode, 200, r.body);
     assert.equal(r.headers["cache-control"], "no-store");
     return r.json();
   };
-  for (const tok of ["tok-bit", "tok-flag", "tok-alum", "tok-del"]) {
+  for (const tok of ["tok-bit", "tok-flag"]) {
     const s = await status(tok);
     assert.equal(s.access, "all");
     assert.equal(s.eligible, true);
     assert.equal(s.fees["robo-war"], 0);
-    assert.equal(s.fees["robo-soccer"], 0);
     assert.equal(s.fees["poetry"], 0);
     assert.equal(Object.keys(s.fees).length, 38);
+  }
+  for (const tok of ["tok-alum", "tok-del"]) {
+    const s = await status(tok);
+    assert.equal(s.access, "solo");
+    assert.equal(s.eligible, true);
+    assert.equal(s.fees["solo-saga"], 0); // solo: free
+    assert.equal(s.fees["poetry"], 0); // solo, no fee set: free
+    assert.equal(s.fees["robo-war"], 199); // team: pays
+    assert.equal(s.fees["robo-soccer"], undefined); // team, no fee set: closed
   }
   for (const tok of ["tok-unverified-bit", "tok-pending", "tok-none"]) {
     const s = await status(tok);
@@ -185,7 +193,7 @@ test("registration-status: fees per user (BIT and pass holders all free, others 
   }
 });
 
-test("free registrations: BIT and paid pass holders get any event free; idempotent", async () => {
+test("free registrations: BIT any event, pass holders solo events; idempotent", async () => {
   assert.equal((await register("tok-bit", "robo-war")).json().status, "confirmed");
   assert.equal((await register("tok-bit", "robo-war")).json().status, "confirmed");
   assert.equal((await register("tok-bit", "robo-soccer")).json().status, "confirmed");
@@ -193,9 +201,7 @@ test("free registrations: BIT and paid pass holders get any event free; idempote
   assert.equal(rowOf("tok-bit", "robo-war").amount_paise, 0);
 
   assert.equal((await register("tok-del", "solo-saga")).json().status, "confirmed");
-  assert.equal((await register("tok-del", "robo-soccer")).json().status, "confirmed");
   assert.equal((await register("tok-alum", "poetry")).json().status, "confirmed");
-  assert.equal((await register("tok-alum", "robo-war")).json().status, "confirmed");
   assert.equal([...bookings.values()].length, 0, "no Eventrr booking for free registrations");
 
   const listed = await call("tok-bit", "GET", "/event/registered");
@@ -232,12 +238,15 @@ test("paid event: details required, payment link, resumed on retry, confirmed on
   assert.equal(bookings.size, 1);
 });
 
-test("unverified BIT email, unpaid passes, closed events and bad requests pay or are refused", async () => {
-  const unverifiedPaid = await register("tok-unverified-bit", "robo-war", details);
-  assert.equal(unverifiedPaid.json().status, "pending_payment");
-  assert.equal((await register("tok-unverified-bit", "robo-soccer", details)).statusCode, 403); // no fee set
+test("pass holders pay for team events; unverified BIT, closed events and bad requests pay or are refused", async () => {
+  const r = await register("tok-del", "robo-war", details);
+  assert.equal(r.json().status, "pending_payment");
+  assert.equal((await register("tok-del", "robo-soccer", details)).statusCode, 403); // team, no fee
+  assert.equal((await register("tok-alum", "robo-war", details)).json().status, "pending_payment"); // alumni also pays for team events
+  assert.equal((await register("tok-unverified-bit", "robo-war", details)).json().status, "pending_payment");
+  assert.equal((await register("tok-unverified-bit", "robo-soccer", details)).statusCode, 403); // unverified BIT, no fee set
   assert.equal((await register("tok-none", "escape-room", details)).statusCode, 403); // paused
-  assert.equal((await register("tok-pending", "poetry")).statusCode, 403); // unpaid pass, no fee set
+  assert.equal((await register("tok-pending", "poetry")).statusCode, 403); // unpaid pass
   assert.equal((await register("tok-bit", "not-an-event")).statusCode, 404);
   assert.equal((await app.inject({ method: "POST", url: "/event/robo-war/register" })).statusCode, 401);
   assert.equal((await app.inject({ url: "/event/registration-status" })).statusCode, 401);

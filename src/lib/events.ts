@@ -7,12 +7,12 @@ import { reconcilePending } from "./reconcile";
 import { PaymentStatus } from "../constants";
 
 /**
- * Event registration (Technika '27):
+ * Event registration (Technika '27), as in 2K25:
  *   - BIT Patna students (verified BIT email or `profiles.is_bit`): every event free.
- *   - Paid alumni or delegate pass: every event free.
+ *   - Paid alumni or delegate pass: solo events free, the rest paid.
  *   - Everyone else: pays the event's fee through Eventrr.
- * Events are identified by their slug. Keep EVENT_SLUGS in sync with
- * `slug` in the frontend's src/lib/events-data.ts.
+ * Events are identified by their slug. Keep EVENT_SLUGS and SOLO_SLUGS in
+ * sync with `slug` / `entryMode: "Solo"` in the frontend's src/lib/events-data.ts.
  */
 export const EVENT_SLUGS: ReadonlySet<string> = new Set([
   // Technical
@@ -26,6 +26,13 @@ export const EVENT_SLUGS: ReadonlySet<string> = new Set([
   // Fun & Arena
   "speed-cubing", "paint-ball", "e-gaming", "bgmi-blitz", "legacy-of-valor",
   "battle-for-booyah", "escape-room", "creator-war",
+]);
+
+/** `entryMode: "Solo"` events: free for paid alumni and delegate passes. */
+export const SOLO_SLUGS: ReadonlySet<string> = new Set([
+  "multisim-maverick", "cad-modelling", "speed-typing", "solo-saga", "raag-unreleased",
+  "musical-marvel", "ekanki", "poetry", "kavi-sammelan", "youth-parliament", "storytelling",
+  "speed-cubing",
 ]);
 
 /**
@@ -75,20 +82,20 @@ export async function getEventFees(): Promise<Record<string, number>> {
   return value;
 }
 
-export type FreeAccess = "all" | null;
+export type FreeAccess = "all" | "solo" | null;
 
-/** BIT Patna students and paid alumni/delegate passes: all events free. */
+/** BIT Patna students: all events free; paid alumni/delegate pass: solo events. */
 export async function freeAccess(user: AuthUser): Promise<FreeAccess> {
   if (await isBitUser(user)) return "all";
   const [alumni, delegate] = await Promise.all([hasPaidAlumniPass(user.id), hasPaidDelegatePass(user.id)]);
-  return alumni || delegate ? "all" : null;
+  return alumni || delegate ? "solo" : null;
 }
 
 /** What each event costs this user: 0 = free, n = rupees. Unlisted = can't register. */
 export async function feesFor(access: FreeAccess): Promise<Record<string, number>> {
   const fees: Record<string, number> = { ...(await getEventFees()) };
-  if (access === "all") {
-    for (const slug of EVENT_SLUGS) fees[slug] = 0;
+  for (const slug of EVENT_SLUGS) {
+    if (access === "all" || (access === "solo" && SOLO_SLUGS.has(slug))) fees[slug] = 0;
   }
   return fees;
 }

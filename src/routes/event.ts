@@ -17,9 +17,9 @@ import { FRONT_END_BASE_URL, PaymentStatus } from "../constants";
 import { HttpError } from "../lib/utils";
 
 /**
- * Event registration (rules in lib/events.ts): free for BIT Patna students
- * and paid alumni/delegate passes, otherwise the event's fee through Eventrr.
- * Contract: frontend src/lib/event-registration.ts.
+ * Event registration (rules in lib/events.ts): free for BIT Patna students,
+ * free solo events for paid alumni/delegate passes, otherwise the event's fee
+ * through Eventrr. Contract: frontend src/lib/event-registration.ts.
  */
 const event: FastifyPluginAsync = async (fastify): Promise<void> => {
   fastify.decorateRequest("user", null);
@@ -40,7 +40,7 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /**
-   * `{ access, fees, events }`: access = "all" (BIT or paid pass) | null;
+   * `{ access, fees, events }`: access = "all" (BIT) | "solo" (paid pass) | null;
    * fees = `{ [slug]: rupees }` for this user, 0 = free, unlisted = closed;
    * events = `{ [slug]: status }`. `eligible` is kept for older frontends.
    */
