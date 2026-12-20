@@ -11,7 +11,7 @@ import { HttpError } from "./utils";
  * Each check returns the reason shown to the user, or null when allowed.
  */
 
-async function hasPaidAlumniPass(userId: string): Promise<boolean> {
+export async function hasPaidAlumniPass(userId: string): Promise<boolean> {
   const { data } = await supabase
     .from("alumni_registrations")
     .select("payment_status")
@@ -20,7 +20,7 @@ async function hasPaidAlumniPass(userId: string): Promise<boolean> {
   return data?.payment_status === "confirmed";
 }
 
-async function hasPaidDelegatePass(userId: string): Promise<boolean> {
+export async function hasPaidDelegatePass(userId: string): Promise<boolean> {
   const { data } = await supabase
     .from("delegate_registrations")
     .select("payment_status")

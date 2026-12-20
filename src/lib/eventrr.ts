@@ -30,14 +30,6 @@ export interface Booking {
   payment_link_error?: { code: string; message: string };
 }
 
-export interface EventrrEvent {
-  id: string;
-  name: string;
-  /** Paise. */
-  ticket_price: number;
-  status: "active" | "paused";
-}
-
 export interface CreateBookingInput {
   quantity?: number;
   purchaser: { name: string; email: string; phone: string };
@@ -94,8 +86,6 @@ async function call<T>(method: string, path: string, body?: unknown, idempotency
 }
 
 export const eventrr = {
-  getEvent: (id: string) => call<EventrrEvent>("GET", `/v1/events/${encodeURIComponent(id)}`),
-
   /** `idempotencyKey` must be stable per logical booking (8–255 chars). */
   createBooking: (eventId: string, input: CreateBookingInput, idempotencyKey: string) =>
     call<Booking>("POST", `/v1/events/${encodeURIComponent(eventId)}/bookings`, input, idempotencyKey),

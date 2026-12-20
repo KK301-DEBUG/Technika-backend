@@ -75,20 +75,11 @@ Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVE
 
 ### Events
 
-Open events are set in `EVENTRR_EVENT_IDS`, a JSON map from the frontend event `id` (`src/lib/events-data.ts`) to an Eventrr event id, or `"free"`:
+Event registration is **free** for BIT Patna students (roll-number email or `profiles.is_bit`) and for holders of a **paid alumni or delegate pass**. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS` in `src/lib/events.ts` in sync). Run `supabase/migrations/008_event_registrations.sql` first.
 
-```
-EVENTRR_EVENT_IDS={"2":"evt_cp","17":"evt_solo_saga","31":"free"}
-```
-
-Unlisted events are closed. A paid event costs its Eventrr `ticket_price`; pausing it on Eventrr closes it. Free events and BIT Patna students (roll-number email or `profiles.is_bit`) are confirmed with no payment. Run `supabase/migrations/008_event_registrations.sql` first.
-
-- `GET /event/open` (public): `{ events: { [eventId]: { price } } }`. The price is in rupees: `0` means free, and `null` means unknown right now (shown at checkout). Cached for 5 min.
-- `POST /event/register`: Body `{ eventId, name, phone, college, teamName?, members?: string[] }`. Returns `{ status: "confirmed" }` or `{ status: "pending_payment", bookingId, paymentUrl }`. Calling it again resumes the same booking, like alumni. Rate limit: 10/min per user.
-- `GET /event/status/:eventId`: `{ status, details, paymentUrl? }`; 404 = unregistered. Pending payments are re-checked with Eventrr.
-- `GET /event/registered`: `{ events: { [eventId]: status } }`.
-
-Payments are confirmed by the Eventrr webhook (`metadata.kind = "event"`), on every status read, and by the 2-minute reconcile.
+- `GET /event/registration-status`: `{ eligible, events: { [slug]: status } }`.
+- `POST /event/:slug/register`: registers you (idempotent). `{ status: "confirmed" }`; 403 if not eligible, 404 for an unknown slug.
+- `GET /event/registered`: `{ events: { [slug]: status } }` (dashboard, common room).
 
 ## Security notes
 
@@ -111,7 +102,7 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 5. `005_alumni_eventrr.sql`: links each alumni registration to its Eventrr booking. The old Cashfree columns are kept and nullable for historic rows.
 6. `006_drop_alumni_merchandise_size.sql`: drops the alumni `merchandise_size` column (the kit size field was removed).
 7. `007_accommodation.sql`: accommodation bookings.
-8. `008_event_registrations.sql`: event registrations (per user per event). Only needed once events open.
+8. `008_event_registrations.sql`: free event registrations (one row per user per event slug).
 
 ## Technologies Used
 
@@ -147,7 +138,6 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 | `EVENTRR_ALUMNI_EVENT_ID` | Eventrr event for alumni passes | Yes, for alumni |
 | `EVENTRR_DELEGATE_EVENT_ID` | Eventrr event for delegate passes (₹699 per person) | Yes, for delegates |
 | `EVENTRR_ACCOMMODATION_EVENT_ID` | Eventrr event for accommodation (₹1,499) | Yes, for accommodation |
-| `EVENTRR_EVENT_IDS` | JSON map of open events (see Events) | No (all closed) |
 | `SENTRY_DSN` | Sentry DSN for error tracking | No |
 | `SENTRY_DISABLED` | Set to `true` to turn Sentry off | No |
 | `BIT_EMAILS` | JSON array of extra emails treated as BIT Patna students | No |
@@ -171,7 +161,7 @@ src/
 ├── lib/
 │   ├── auth.ts     # Supabase token validation
 │   ├── supabase.ts # Supabase client initialization
-│   ├── events.ts   # Event registration state + open events
+│   ├── events.ts   # Free event registration (eligibility, slugs)
 │   ├── delegate.ts # Delegate booking state (solo + group)
 │   ├── accommodation.ts # Accommodation booking state
 │   ├── reconcile.ts # Shared pending-payment re-check
