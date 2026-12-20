@@ -1,5 +1,6 @@
 import { FastifyRequest } from "fastify";
 import { supabase } from "./supabase";
+import { isBitEmail } from "./utils";
 
 export interface AuthUser {
   id: string;
@@ -33,4 +34,11 @@ export async function validateAuthToken(request: FastifyRequest): Promise<AuthUs
   } catch {
     return null;
   }
+}
+
+/** BIT Patna student: verified roll-number email / whitelist, or `profiles.is_bit`. */
+export async function isBitUser(user: AuthUser): Promise<boolean> {
+  if (user.emailConfirmed === true && isBitEmail(user.email)) return true;
+  const { data } = await supabase.from("profiles").select("is_bit").eq("id", user.id).maybeSingle();
+  return data?.is_bit === true;
 }

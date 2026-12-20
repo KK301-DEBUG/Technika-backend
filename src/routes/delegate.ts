@@ -1,16 +1,26 @@
 import { FastifyPluginAsync } from "fastify";
 import * as z from "zod";
 import { AuthUser, validateAuthToken } from "../lib/auth";
+import { assertAllowed, delegateBlock } from "../lib/eligibility";
 import { supabase } from "../lib/supabase";
-import CashfreeService from "../lib/cashfree";
-import { hasConfirmedEvent } from "../lib/events";
-import { HttpError, isBitEmail, uuid } from "../lib/utils";
+import { activePaymentUrl, Booking, eventrr } from "../lib/eventrr";
 import {
-  BASE_URL,
-  DELEGATE_FEE,
-  DELEGATE_FEE_WITH_EVENTS,
-  FRONT_END_BASE_URL,
-} from "../constants";
+  applyGroup,
+  applySolo,
+  cancelPending,
+  check,
+  getGroup,
+  getRegistration,
+  getRoomMembers,
+  Group,
+  MAX_GROUP_SIZE,
+  PayStatus,
+  Registration,
+  syncGroup,
+  syncSolo,
+} from "../lib/delegate";
+import { HttpError, uuid } from "../lib/utils";
+import { FRONT_END_BASE_URL } from "../constants";
 
 /**
  * Delegate portal (Technika '27) — solo passes and group rooms.
@@ -18,39 +28,12 @@ import {
  * Contract: frontend src/lib/delegate/api.ts + README "Delegate portal".
  * Storage:  supabase/migrations/004_delegate_portal.sql
  *           (delegate_groups, delegate_registrations; service-role writes only).
- * Payments: Cashfree Payment Links. The returned `link_url` is the
- *           `paymentUrl` the frontend opens. Cashfree is the source of truth:
- *           pending payments are re-checked on every status read and the
- *           webhook only triggers such a re-check.
+ * Payments: Eventrr (lib/delegate.ts). The fee is the ticket_price of
+ *           EVENTRR_DELEGATE_EVENT_ID; a group pays one booking of N tickets.
  */
 
-type PayStatus = "none" | "pending" | "confirmed" | "failed";
-
-interface Registration {
-  user_id: string;
-  kind: "solo" | "group";
-  room_id: string | null;
-  role: "owner" | "member" | null;
-  name: string;
-  email: string;
-  phone: string;
-  college: string;
-  payment_status: PayStatus;
-  payment_reference: string | null;
-  amount_paise: number | null;
-}
-
-interface Group {
-  room_id: string;
-  owner_id: string;
-  payment_status: PayStatus;
-  payment_reference: string | null;
-  amount_paise: number | null;
-}
-
-const LINK_PREFIX = "DLG_";
+const DELEGATE_EVENT_ID = process.env.EVENTRR_DELEGATE_EVENT_ID || "";
 const ROOM_ID = /^[A-Za-z0-9]{15}$/;
-const UNIQUE_VIOLATION = "23505";
 
 // ---------------------------------------------------------------- validation
 
@@ -85,117 +68,70 @@ function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   return result.data;
 }
 
-// ------------------------------------------------------------------ database
-
-async function getRegistration(userId: string): Promise<Registration | null> {
-  const { data, error } = await supabase
-    .from("delegate_registrations")
-    .select("*")
-    .eq("user_id", userId)
-    .maybeSingle();
-  if (error) throw new Error(`Failed to read delegate registration: ${error.message}`);
-  return data;
-}
-
-async function getGroup(roomId: string): Promise<Group | null> {
-  const { data, error } = await supabase
-    .from("delegate_groups")
-    .select("*")
-    .eq("room_id", roomId)
-    .maybeSingle();
-  if (error) throw new Error(`Failed to read delegate room: ${error.message}`);
-  return data;
-}
-
-async function getRoomMembers(roomId: string): Promise<Registration[]> {
-  const { data, error } = await supabase
-    .from("delegate_registrations")
-    .select("*")
-    .eq("room_id", roomId)
-    .order("created_at", { ascending: true });
-  if (error) throw new Error(`Failed to read room members: ${error.message}`);
-  return data ?? [];
-}
-
-async function check(promise: PromiseLike<{ error: { message: string; code?: string } | null }>, what: string) {
-  const { error } = await promise;
-  if (error) {
-    if (error.code === UNIQUE_VIOLATION) {
-      throw new HttpError(409, "You are already registered or in a delegate room.");
-    }
-    throw new Error(`${what}: ${error.message}`);
-  }
-}
-
 // ------------------------------------------------------------------ payments
 
-/** Cashfree link status -> our status. `null` when the link can't be read. */
-async function linkStatus(linkId: string): Promise<PayStatus | null> {
-  const link = await CashfreeService.getLink(linkId);
-  if (!link) return null;
-  switch (link.status) {
-    case "PAID":
-      return "confirmed";
-    case "ACTIVE":
-    case "PARTIALLY_PAID":
-      return "pending";
-    case "EXPIRED":
-    case "CANCELLED":
-      return "failed";
-    default:
-      return null;
+/** Payment return page: the caller's page when it's on our frontend (https only: Eventrr rule). */
+function returnUrl(callbackUrl: string | undefined, fallbackPath: string): string | undefined {
+  const fallback = new URL(fallbackPath, FRONT_END_BASE_URL).href;
+  let url = fallback;
+  if (callbackUrl) {
+    try {
+      const u = new URL(callbackUrl);
+      if (u.origin === new URL(FRONT_END_BASE_URL).origin) url = `${u.origin}${u.pathname}`;
+    } catch {
+      // keep fallback
+    }
   }
+  return url.startsWith("https://") ? url : undefined;
 }
 
-/** Re-checks a pending solo payment with Cashfree and stores the result. */
-async function syncSolo(reg: Registration): Promise<Registration> {
-  if (reg.kind !== "solo" || reg.payment_status !== "pending" || !reg.payment_reference) return reg;
-  const status = await linkStatus(reg.payment_reference);
-  if (!status || status === reg.payment_status) return reg;
+/** Eventrr wants ^\+?[0-9]{8,15}$; 10-digit numbers get +91. */
+const eventrrPhone = (phone: string) => {
+  const digits = phone.replace(/\D/g, "");
+  return `+${digits.length === 10 ? `91${digits}` : digits}`;
+};
 
-  await check(
-    supabase
-      .from("delegate_registrations")
-      .update({ payment_status: status })
-      .eq("user_id", reg.user_id)
-      .eq("payment_reference", reg.payment_reference),
-    "Failed to update delegate payment",
+async function createBooking(opts: {
+  quantity: number;
+  user: AuthUser;
+  name: string;
+  phone: string;
+  callbackUrl: string | undefined;
+  metadata: Record<string, string>;
+}): Promise<Booking> {
+  if (!DELEGATE_EVENT_ID) throw new HttpError(503, "Delegate payments are not configured yet.");
+  // Fresh reference per attempt (Eventrr keeps reference_id unique per event,
+  // even after a cancel); the same value is the idempotency key.
+  const ref = `delegate-${uuid()}`;
+  let booking = await eventrr.createBooking(
+    DELEGATE_EVENT_ID,
+    {
+      quantity: opts.quantity,
+      purchaser: { name: opts.name, email: opts.user.email!, phone: eventrrPhone(opts.phone) },
+      reference_id: ref,
+      metadata: { kind: "delegate", user_id: opts.user.id, ...opts.metadata },
+      ...(opts.callbackUrl && { callback_url: opts.callbackUrl }),
+      link_expires_in_minutes: 120,
+    },
+    ref,
   );
-  return { ...reg, payment_status: status };
+  if (booking.status === "pending" && !booking.payment_link?.url) booking = await eventrr.checkout(booking.id);
+  return booking;
 }
 
-/** Re-checks a pending group payment; on success confirms every member. */
-async function syncGroup(group: Group): Promise<Group> {
-  if (group.payment_status !== "pending" || !group.payment_reference) return group;
-  const status = await linkStatus(group.payment_reference);
-  if (!status || status === group.payment_status) return group;
-
-  await check(
-    supabase
-      .from("delegate_groups")
-      .update({ payment_status: status })
-      .eq("room_id", group.room_id)
-      .eq("payment_reference", group.payment_reference),
-    "Failed to update room payment",
-  );
-
-  if (status === "confirmed") {
-    const members = await getRoomMembers(group.room_id);
-    const perHead = members.length ? Math.round((group.amount_paise ?? 0) / members.length) : null;
-    await check(
-      supabase
-        .from("delegate_registrations")
-        .update({ payment_status: "confirmed", payment_reference: group.payment_reference, amount_paise: perHead })
-        .eq("room_id", group.room_id),
-      "Failed to confirm room members",
-    );
-  }
-  return { ...group, payment_status: status };
+/** A pending booking still matching `quantity`: its (refreshed) link, else "". */
+async function resumable(reference: string | null, status: PayStatus, quantity: number): Promise<{ booking: Booking; url: string } | null> {
+  if (status !== "pending" || !reference) return null;
+  const booking = await eventrr.syncBooking(reference);
+  if (booking.status !== "pending" || booking.quantity !== quantity) return { booking, url: "" };
+  const url = await activePaymentUrl(booking).catch(() => "");
+  if (!url) throw new HttpError(502, "Payment link unavailable, try again.");
+  return { booking, url };
 }
 
 /**
- * Membership is about to change: a pending group payment link no longer
- * matches the room, so cancel it (the owner pays again for the new roster).
+ * Membership is about to change: a pending group booking no longer matches
+ * the room, so cancel it (the owner pays again for the new roster).
  */
 async function unlockGroup(group: Group): Promise<void> {
   const synced = await syncGroup(group);
@@ -203,7 +139,7 @@ async function unlockGroup(group: Group): Promise<void> {
     throw new HttpError(409, "This room has already been paid for; its members can't change.");
   }
   if (synced.payment_status === "pending" && synced.payment_reference) {
-    await CashfreeService.cancelLink(synced.payment_reference);
+    await cancelPending(synced.payment_reference, (b) => applyGroup(synced, b));
     await check(
       supabase
         .from("delegate_groups")
@@ -215,68 +151,12 @@ async function unlockGroup(group: Group): Promise<void> {
   }
 }
 
-/** Reuses a still-active link for the same amount, otherwise cancels it. */
-async function reusableLink(reference: string | null, status: PayStatus, paidPaise: number | null, amountPaise: number) {
-  if (status !== "pending" || !reference) return "";
-  const link = await CashfreeService.getLink(reference);
-  if (link?.status === "ACTIVE" && link.url && paidPaise === amountPaise) return link.url;
-  await CashfreeService.cancelLink(reference);
-  return "";
-}
-
-/** Payment return page: the caller's page when it's on our frontend. */
-function returnUrl(callbackUrl: string | undefined, fallbackPath: string): string {
-  const fallback = new URL(fallbackPath, FRONT_END_BASE_URL).href;
-  if (!callbackUrl) return fallback;
-  try {
-    const url = new URL(callbackUrl);
-    const allowed =
-      url.origin === new URL(FRONT_END_BASE_URL).origin ||
-      (process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1"].includes(url.hostname));
-    return allowed ? `${url.origin}${url.pathname}` : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-/** Cashfree wants a 10-digit Indian mobile number. */
-const cashfreePhone = (phone: string) => phone.replace(/\D/g, "").slice(-10);
-
-async function createLink(opts: {
-  amount: number;
-  purpose: string;
-  user: AuthUser;
-  name: string;
-  phone: string;
-  returnUrl: string;
-  notes: Record<string, string>;
-}) {
-  return CashfreeService.createLink({
-    linkId: `${LINK_PREFIX}${uuid()}`,
-    amount: opts.amount,
-    purpose: opts.purpose,
-    customerName: opts.name,
-    customerEmail: opts.user.email ?? "",
-    customerPhone: cashfreePhone(opts.phone),
-    returnUrl: opts.returnUrl,
-    notifyUrl: `${BASE_URL}/delegate/webhook`,
-    notes: opts.notes,
-  });
-}
-
 // ---------------------------------------------------------------- eligibility
 
-/** BIT Patna students get their pass offline (frontend src/lib/entitlements.ts). */
+/** BIT Patna students and paid alumni can't buy a delegate pass (lib/eligibility.ts). */
 async function assertEligible(user: AuthUser) {
   if (!user.email) throw new HttpError(400, "Your account has no email address. Please sign in again.");
-  let isBit = isBitEmail(user.email);
-  if (!isBit) {
-    const { data } = await supabase.from("profiles").select("is_bit").eq("id", user.id).maybeSingle();
-    isBit = data?.is_bit === true;
-  }
-  if (isBit) {
-    throw new HttpError(403, "BIT Patna students receive their festival pass offline from the college.");
-  }
+  await assertAllowed(delegateBlock, user);
 }
 
 /** Drops an unpaid solo registration so the user can join/create a room. */
@@ -285,7 +165,9 @@ async function clearUnpaidSolo(reg: Registration) {
   if (synced.payment_status === "confirmed") {
     throw new HttpError(409, "You are already registered as an individual delegate.");
   }
-  if (synced.payment_reference) await CashfreeService.cancelLink(synced.payment_reference);
+  if (synced.payment_status === "pending" && synced.payment_reference) {
+    await cancelPending(synced.payment_reference, (b) => applySolo(synced, b));
+  }
   await check(
     supabase
       .from("delegate_registrations")
@@ -311,8 +193,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
   fastify.decorateRequest("user", null);
 
   fastify.addHook("onRequest", async (request, reply) => {
-    if (request.routeOptions.url === "/delegate/webhook") return;
-
+    reply.header("Cache-Control", "no-store");
     const user = await validateAuthToken(request).catch(() => null);
     if (!user) {
       return reply.code(401).send({ error: true, message: "Unauthorized" });
@@ -327,16 +208,19 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
 
     if (!reg) {
       reply.code(404);
-      return { error: true, message: "No delegate record", isOwner: false, isMember: false };
+      // `blocked`: why this user can't register (shown instead of the forms).
+      const blocked = await delegateBlock(user);
+      return { error: true, message: "No delegate record", isOwner: false, isMember: false, ...(blocked && { blocked }) };
     }
 
     let status: PayStatus = reg.payment_status;
+    // Eventrr hiccup: show the stored status rather than failing.
     if (reg.kind === "solo") {
-      reg = await syncSolo(reg);
+      reg = await syncSolo(reg).catch(() => reg!);
       status = reg.payment_status;
     } else if (reg.room_id) {
       const group = await getGroup(reg.room_id);
-      if (group) status = (await syncGroup(group)).payment_status;
+      if (group) status = (await syncGroup(group).catch(() => group)).payment_status;
     }
 
     return {
@@ -350,6 +234,29 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
       phone: reg.phone,
       college: reg.college,
     };
+  });
+
+  /**
+   * QR of the signed-in delegate's own ticket. A group booking holds one
+   * ticket per member, handed out in room order (owner first).
+   */
+  fastify.get("/delegate/qr", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async function (request, reply) {
+    const user = request.getDecorator<AuthUser>("user");
+    const reg = await getRegistration(user.id);
+    if (!reg || reg.payment_status !== "confirmed" || !reg.payment_reference) {
+      reply.code(403);
+      return { error: true, message: "Payment not confirmed", status: reg?.payment_status ?? "none" };
+    }
+
+    let index = 0;
+    if (reg.kind === "group" && reg.room_id) {
+      index = (await getRoomMembers(reg.room_id)).findIndex((m) => m.user_id === user.id);
+    }
+    const booking = await eventrr.getBooking(reg.payment_reference);
+    const ticket = index >= 0 ? booking.tickets?.[index] : undefined;
+    if (!ticket?.qr) throw new HttpError(502, "Ticket not issued yet. Please try again shortly.");
+
+    return { success: true, qrData: ticket.qr, ticketId: ticket.id, name: reg.name };
   });
 
   /** Room details for its owner and members. 404 = deleted. */
@@ -369,7 +276,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
       return { error: true, message: "You are not a member of this delegate room" };
     }
 
-    const synced = await syncGroup(group);
+    const synced = await syncGroup(group).catch(() => group);
     const owner = members.find((m) => m.role === "owner");
 
     return {
@@ -396,28 +303,29 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
       if (reg.payment_status === "confirmed") return { success: true, status: "confirmed" };
     }
 
-    const amount = (await hasConfirmedEvent(user.id)) ? DELEGATE_FEE_WITH_EVENTS : DELEGATE_FEE;
     const details = { name: body.name, email: user.email!, phone: body.phone, college: body.college };
 
-    const existingUrl = reg
-      ? await reusableLink(reg.payment_reference, reg.payment_status, reg.amount_paise, amount * 100)
-      : "";
-    if (existingUrl) {
+    // Unpaid booking: reuse it with a fresh link; cancelled: start over.
+    const resume = reg ? await resumable(reg.payment_reference, reg.payment_status, 1) : null;
+    if (resume?.booking.status === "paid") {
+      await applySolo(reg!, resume.booking);
+      return { success: true, status: "confirmed" };
+    }
+    if (resume?.url) {
       await check(
         supabase.from("delegate_registrations").update(details).eq("user_id", user.id),
         "Failed to update delegate details",
       );
-      return { success: true, status: "pending", paymentUrl: existingUrl };
+      return { success: true, status: "pending", paymentUrl: resume.url };
     }
 
-    const link = await createLink({
-      amount,
-      purpose: "Technika Delegate Pass",
+    const booking = await createBooking({
+      quantity: 1,
       user,
       name: body.name,
       phone: body.phone,
-      returnUrl: returnUrl(body.callbackUrl, "/delegate-registration"),
-      notes: { kind: "solo", user_id: user.id },
+      callbackUrl: returnUrl(body.callbackUrl, "/delegate-registration"),
+      metadata: { type: "solo" },
     });
 
     try {
@@ -430,19 +338,20 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
             role: null,
             ...details,
             payment_status: "pending",
-            payment_reference: link.linkId,
-            amount_paise: amount * 100,
+            payment_reference: booking.id,
+            amount_paise: booking.amount,
           },
           { onConflict: "user_id" },
         ),
         "Failed to save delegate registration",
       );
     } catch (error) {
-      await CashfreeService.cancelLink(link.linkId);
+      await eventrr.cancelBooking(booking.id).catch(() => undefined);
       throw error;
     }
 
-    return { success: true, status: "pending", paymentUrl: link.url };
+    if (!booking.payment_link?.url) throw new HttpError(502, "Could not create a payment link. Please try again.");
+    return { success: true, status: "pending", paymentUrl: booking.payment_link.url };
   });
 
   /** Create a group room; the creator becomes its owner. */
@@ -503,6 +412,10 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
     const synced = await syncGroup(group);
     if (synced.payment_status === "confirmed") {
       throw new HttpError(409, "This room has already been paid for and can't take new members.");
+    }
+
+    if ((await getRoomMembers(body.roomId)).length >= MAX_GROUP_SIZE) {
+      throw new HttpError(409, `This room is full (max ${MAX_GROUP_SIZE} delegates).`);
     }
 
     if (reg) await clearUnpaidSolo(reg);
@@ -597,67 +510,46 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
     if (synced.payment_status === "confirmed") return { success: true, status: "confirmed" };
 
     const members = await getRoomMembers(group.room_id);
-    const amount = members.length * DELEGATE_FEE;
+    if (members.length > MAX_GROUP_SIZE) {
+      throw new HttpError(400, `A room can pay for at most ${MAX_GROUP_SIZE} delegates.`);
+    }
 
-    const existingUrl = await reusableLink(synced.payment_reference, synced.payment_status, synced.amount_paise, amount * 100);
-    if (existingUrl) return { success: true, status: "pending", paymentUrl: existingUrl };
+    // Same roster and still unpaid: reuse the booking; otherwise replace it.
+    const resume = await resumable(synced.payment_reference, synced.payment_status, members.length);
+    if (resume?.booking.status === "paid") {
+      await applyGroup(synced, resume.booking);
+      return { success: true, status: "confirmed" };
+    }
+    if (resume?.url) return { success: true, status: "pending", paymentUrl: resume.url };
+    if (resume?.booking.status === "pending") {
+      await cancelPending(resume.booking.id, (b) => applyGroup(synced, b));
+    }
 
-    const link = await createLink({
-      amount,
-      purpose: `Technika Delegate Passes x${members.length}`,
+    const booking = await createBooking({
+      quantity: members.length,
       user,
       name: reg.name,
       phone: reg.phone,
-      returnUrl: returnUrl(body.callbackUrl, "/delegate-group-registration"),
-      notes: { kind: "group", room_id: group.room_id, members: String(members.length) },
+      callbackUrl: returnUrl(body.callbackUrl, "/delegate-group-registration"),
+      metadata: { type: "group", room_id: group.room_id, members: String(members.length) },
     });
 
     try {
       await check(
         supabase
           .from("delegate_groups")
-          .update({ payment_status: "pending", payment_reference: link.linkId, amount_paise: amount * 100 })
+          .update({ payment_status: "pending", payment_reference: booking.id, amount_paise: booking.amount })
           .eq("room_id", group.room_id)
           .neq("payment_status", "confirmed"),
         "Failed to save room payment",
       );
     } catch (error) {
-      await CashfreeService.cancelLink(link.linkId);
+      await eventrr.cancelBooking(booking.id).catch(() => undefined);
       throw error;
     }
 
-    return { success: true, status: "pending", paymentUrl: link.url };
-  });
-
-  /**
-   * Cashfree payment-link webhook. The payload is only used to find the link;
-   * its status is always re-fetched from Cashfree, so a forged call can at
-   * most trigger a harmless re-check.
-   */
-  fastify.post("/delegate/webhook", async function (request) {
-    const data = (request.body as any)?.data ?? {};
-    const linkId = String(data.link_id ?? data.order?.order_tags?.link_id ?? "");
-    if (!linkId.startsWith(LINK_PREFIX)) return { success: true, message: "Ignored" };
-
-    const { data: group } = await supabase
-      .from("delegate_groups")
-      .select("*")
-      .eq("payment_reference", linkId)
-      .maybeSingle();
-    if (group) {
-      await syncGroup(group);
-      return { success: true };
-    }
-
-    const { data: reg } = await supabase
-      .from("delegate_registrations")
-      .select("*")
-      .eq("payment_reference", linkId)
-      .eq("kind", "solo")
-      .maybeSingle();
-    if (reg) await syncSolo(reg);
-
-    return { success: true };
+    if (!booking.payment_link?.url) throw new HttpError(502, "Could not create a payment link. Please try again.");
+    return { success: true, status: "pending", paymentUrl: booking.payment_link.url };
   });
 };
 

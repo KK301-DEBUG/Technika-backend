@@ -1,6 +1,9 @@
 import { FastifyPluginAsync } from "fastify";
 import { eventrr } from "../lib/eventrr";
 import { reconcilePendingAlumni } from "../lib/alumni";
+import { reconcilePendingEvents } from "../lib/events";
+import { reconcilePendingDelegates } from "../lib/delegate";
+import { reconcilePendingAccommodation } from "../lib/accommodation";
 
 /**
  * Every 2 minutes, re-checks pending Eventrr bookings so payments are
@@ -17,17 +20,23 @@ const reconcile: FastifyPluginAsync = async (fastify): Promise<void> => {
   const tick = async () => {
     if (running) return;
     running = true;
-    try {
-      const { changed, failed } = await reconcilePendingAlumni(eventrr.syncBooking);
-      if (changed) fastify.log.info({ changed }, "Eventrr reconcile: alumni payments updated");
-      for (const { bookingId, error } of failed) {
-        fastify.log.warn({ err: error, booking: bookingId }, "Eventrr reconcile: booking check failed");
+    for (const [kind, reconcileKind] of [
+      ["alumni", reconcilePendingAlumni],
+      ["event", reconcilePendingEvents],
+      ["delegate", reconcilePendingDelegates],
+      ["accommodation", reconcilePendingAccommodation],
+    ] as const) {
+      try {
+        const { changed, failed } = await reconcileKind(eventrr.syncBooking);
+        if (changed) fastify.log.info({ changed }, `Eventrr reconcile: ${kind} payments updated`);
+        for (const { bookingId, error } of failed) {
+          fastify.log.warn({ err: error, booking: bookingId }, `Eventrr reconcile: ${kind} booking check failed`);
+        }
+      } catch (error) {
+        fastify.log.warn({ err: error }, `Eventrr reconcile (${kind}) failed`);
       }
-    } catch (error) {
-      fastify.log.warn({ err: error }, "Eventrr reconcile failed");
-    } finally {
-      running = false;
     }
+    running = false;
   };
 
   fastify.addHook("onReady", async () => {

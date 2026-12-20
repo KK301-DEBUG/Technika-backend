@@ -1,6 +1,9 @@
 import { FastifyPluginAsync } from "fastify";
 import { webhookRejection, WebhookEvent } from "../lib/eventrr";
 import { applyAlumniBooking } from "../lib/alumni";
+import { applyEventBooking } from "../lib/events";
+import { applyDelegateBooking } from "../lib/delegate";
+import { applyAccommodationBooking } from "../lib/accommodation";
 
 /**
  * Eventrr webhook: set the workspace `webhook_url` to `${BASE_URL}/eventrr/webhook`.
@@ -55,6 +58,17 @@ const eventrrWebhook: FastifyPluginAsync = async (fastify): Promise<void> => {
       switch (booking.metadata?.kind) {
         case "alumni":
           await applyAlumniBooking(booking);
+          break;
+        case "event":
+          await applyEventBooking(booking);
+          break;
+        case "delegate":
+          if (!(await applyDelegateBooking(booking)) && booking.status === "paid") {
+            request.log.warn({ booking: booking.id }, "Eventrr: paid delegate booking matches no pass (replaced?)");
+          }
+          break;
+        case "accommodation":
+          await applyAccommodationBooking(booking);
           break;
       }
     }

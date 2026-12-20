@@ -1,6 +1,6 @@
 # Server for Technika 27
 
-This repository contains the server-side code for Technika 27. The server is built using Fastify and TypeScript, with Supabase for auth and data, and Eventrr and Cashfree for payments.
+This repository contains the server-side code for Technika 27. The server is built using Fastify and TypeScript, with Supabase for auth and data, and Eventrr for payments.
 
 ## Endpoints
 
@@ -40,7 +40,7 @@ Alumni responses are sent with `Cache-Control: no-store`. Registering again: pai
 
 - `POST /delegate/register/self`: Register a delegate pass for yourself (individual).
 - `POST /delegate/register/group`: Register passes for all members in your delegate room (group owner exclusive).
-- `POST /delegate/webhook`: Webhook endpoint for Cashfree to notify us about delegate payment status changes.
+- `GET /delegate/qr`: QR of your own entry ticket once your pass is paid. In a group room each member gets their own ticket from the room's booking (room order, owner first).
 
 #### Request & response reference
 
@@ -58,50 +58,64 @@ Alumni responses are sent with `Cache-Control: no-store`. Registering again: pai
 #### Rules
 
 - `status` is `none | pending | confirmed | failed`. Conflicts (already in a room, already registered, room already paid) return **409**.
-- BIT Patna students (roll-number email or `profiles.is_bit`) get **403**: their pass is issued offline by the college.
-- Fees are computed server-side (`src/constants.ts`): solo ₹499, or ₹399 with a confirmed event registration; group = ₹499 × room size. Keep these in sync with `fees` in the frontend's `src/lib/delegate/config.ts`.
-- Payments use **Cashfree Payment Links**. Pending payments are re-checked with Cashfree on every status read; the webhook only triggers that re-check, so a forged call can't confirm anything.
-- Joining or leaving a room with a pending group payment cancels that link, and the owner pays again for the new roster. Paid rooms are locked.
-- `callbackUrl` is only honoured on `FRONT_END_BASE_URL` (or localhost outside production); otherwise the gateway returns to the matching portal page.
+- **Who may buy what** (same as 2K25, `src/lib/eligibility.ts`): BIT Patna students get no delegate pass, accommodation or alumni pass (their pass is issued offline); paid alumni get no delegate pass or accommodation; paid delegates get no alumni pass. Blocked requests return **403** with the reason, and the `/delegate/status/user`, `/accommodation/status` and `/alumni/status` 404 responses carry it as `blocked` so the site can show it before the form.
+- Fees come from Eventrr: the `ticket_price` of `EVENTRR_DELEGATE_EVENT_ID` (₹699) per person. A solo pass is one ticket; a group room is one booking of N tickets paid by the owner. No discounts. Keep `fees` in the frontend's `src/lib/delegate/config.ts` in sync for display.
+- Rooms hold at most **10** delegates (Eventrr's per-booking limit); joining a full room returns 409.
+- Pending payments are re-checked with Eventrr on every status read, by the Eventrr webhook (`metadata.kind = "delegate"`) and by the 2-minute reconcile.
+- Joining or leaving a room with a pending group payment cancels that booking, and the owner pays again for the new roster. Paid rooms are locked, and a booking paid in the meantime is never cancelled.
+- `callbackUrl` is only honoured on `FRONT_END_BASE_URL`; otherwise the gateway returns to the matching portal page.
+
+### Accommodation
+
+Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVENTRR_ACCOMMODATION_EVENT_ID`, its `ticket_price` is the fee). Not for BIT Patna students or paid alumni (403). Run `supabase/migrations/007_accommodation.sql` first. Works like alumni:
+
+- `POST /accommodation/register`: Body `{ name, phone, college, preferences? }`. Returns `{ status: "pending_payment", bookingId, paymentUrl }` or `{ status: "confirmed" }`; calling it again resumes the same booking.
+- `POST /accommodation/refresh`: re-check payment; fresh link if still unpaid.
+- `GET /accommodation/status`: `{ status, details }` (404 = none).
+- `GET /accommodation/qr`: QR of the paid stay ticket.
 
 ### Events
 
-- `GET /event/registration-status`: Load `{ eligible, events }` for the signed-in user in one database request. Eligible users have a verified BIT Patna student email or a confirmed alumni, solo delegate, or group delegate pass.
-- `POST /event/:eventId/register`: Check eligibility and save a confirmed registration in one database request. Returns `{ status: "confirmed" }` on success, including repeat requests for the same event. Returns 403 for ineligible accounts and 404 for unknown event slugs. Rate limit: 60/min per user.
-- `GET /event/registered`: Read the user's registered events as `{ success, events: { [eventId]: status } }`. Used by the profile and the delegate discount.
+- **BIT Patna students** (verified roll-number email or `profiles.is_bit`): every event free.
+- **Paid alumni or delegate pass:** every event free.
+- **Everyone else:** pays the event's fee through Eventrr.
 
-These endpoints use Supabase for eligibility and registration. Deploy after applying migrations 007 and 008.
+Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS` in `src/lib/events.ts` in sync). Run migrations `008` and `009` first.
+
+- `GET /event/registration-status`: `{ eligible, access: "all" | null, fees: { [slug]: rupees }, events: { [slug]: status } }`. `fees` is for this user: 0 = free, unlisted = closed. Pending payments are re-checked with Eventrr.
+- `POST /event/:slug/register`: body `{ name, phone }` for paid events (a pending one may resend it empty). Returns `{ status: "confirmed" }` or `{ status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown slug.
+- `GET /event/registered`: `{ events: { [slug]: status } }` (dashboard, common room).
 
 ## Security notes
 
 - CORS allows only `FRONT_END_BASE_URL` (and `localhost` when `NODE_ENV` is not `production`).
 - 5xx responses carry a generic message unless thrown as `HttpError`; details are only in the server logs.
 - Sentry never receives request bodies or emails.
-- `axios` is pinned to `^1.22.0` via `pnpm.overrides` (cashfree-pg 4.x ships a vulnerable 1.7.7).
 
 ## Tests
 
-`pnpm test` runs the alumni payment and free event signup tests against in-memory fakes of Supabase and Eventrr (no network or keys needed).
+`pnpm test` runs the alumni, delegate, accommodation and event tests against in-memory fakes of Supabase and Eventrr (no network or keys needed).
 
 ## Database
 
 Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 
 1. `001_alumni_registrations.sql`: alumni registration table.
-2. `002_registrations.sql`: legacy general registration table.
+2. `002_registrations.sql`: legacy general registrations table (unused by the current routes).
 3. `003_contact_submissions.sql`: contact form submissions.
 4. `004_delegate_portal.sql`: creates the `delegate_groups` and `delegate_registrations` tables. It is the same file as the frontend's `20261209000001_delegate_portal.sql` and is safe to run twice.
 5. `005_alumni_eventrr.sql`: links each alumni registration to its Eventrr booking. The old Cashfree columns are kept and nullable for historic rows.
 6. `006_drop_alumni_merchandise_size.sql`: drops the alumni `merchandise_size` column (the kit size field was removed).
-7. `007_event_registrations.sql`: stores one confirmed free signup per account and event for `GET /event/registered`. Apply it before deploying the event signup routes.
-8. `008_optimize_event_eligibility.sql`: reads eligibility and registrations in one database request and checks eligibility in the signup statement. Apply it before deploying the signup API.
+7. `007_accommodation.sql`: accommodation bookings.
+8. `008_event_registrations.sql`: event registrations (one row per user per event slug).
+9. `009_event_fees.sql`: payment columns for paid event registrations.
 
 ## Technologies Used
 
 - **Fastify**: A fast and low-overhead web framework for Node.js.
 - **TypeScript**: A strongly typed programming language that builds on JavaScript.
 - **Supabase**: PostgreSQL database and authentication.
-- **Cashfree**: Payment gateway (orders and payment links).
+- **Eventrr**: Ticketing and payments (PhonePe payment links).
 - **Zod**: Request validation.
 - **Sentry**: Error tracking (optional).
 
@@ -119,24 +133,25 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 | Variable | Description | Required |
 | --- | --- | --- |
 | `PORT` | Server port | No (default: 3000) |
-| `NODE_ENV` | `development` / `production` (production uses live Cashfree) | No |
+| `NODE_ENV` | `development` / `production`  | No |
 | `BASE_URL` | Public URL of this server (used for webhooks) | Yes in production |
 | `FRONT_END_BASE_URL` | Frontend URL (payment return pages) | Yes in production |
 | `SUPABASE_URL` | Supabase project URL | Yes |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key | Yes |
-| `CASHFREE_APP_ID` | Cashfree App ID (delegate portal) | Yes |
-| `CASHFREE_SECRET_KEY` | Cashfree Secret Key | Yes |
 | `EVENTRR_API_URL` | Eventrr API base URL | No (default: staging) |
 | `EVENTRR_API_KEY` | Eventrr workspace API key (test or live) | Yes |
 | `EVENTRR_WEBHOOK_SECRET` | Eventrr workspace webhook secret | Yes, for webhooks |
 | `EVENTRR_ALUMNI_EVENT_ID` | Eventrr event for alumni passes | Yes, for alumni |
+| `EVENTRR_DELEGATE_EVENT_ID` | Eventrr event for delegate passes (₹699 per person) | Yes, for delegates |
+| `EVENTRR_ACCOMMODATION_EVENT_ID` | Eventrr event for accommodation (₹1,499) | Yes, for accommodation |
+| `EVENTRR_EVENT_IDS` | Paid events: `{"<slug>":"<Eventrr event id>"}` (see Events) | No (no paid events) |
 | `SENTRY_DSN` | Sentry DSN for error tracking | No |
 | `SENTRY_DISABLED` | Set to `true` to turn Sentry off | No |
 | `BIT_EMAILS` | JSON array of extra emails treated as BIT Patna students | No |
 
 ### Frontend go-live
 
-In the frontend's Vercel project, set `NEXT_PUBLIC_DELEGATE_PORTAL=open` and `NEXT_PUBLIC_DELEGATE_API_URL=<this server's BASE_URL>`. <!-- TODO: verify these names; the current Technika 27 frontend reads NEXT_PUBLIC_API_URL / NEXT_PUBLIC_API_BASE_URL. --> In the Cashfree dashboard, enable Payment Links for the same app ID.
+In the frontend's Vercel project, set `NEXT_PUBLIC_API_URL=<this server's BASE_URL>` (used by alumni, delegate, accommodation and events) and `NEXT_PUBLIC_DELEGATE_PORTAL=open` to show the delegate portal. Set the Eventrr workspace `webhook_url` to `${BASE_URL}/eventrr/webhook`.
 
 ## Important Information
 
@@ -149,12 +164,14 @@ src/
 ├── server.ts       # Entry point
 ├── app.ts          # Fastify app configuration
 ├── sentry.ts       # Sentry error tracking setup
-├── constants.ts    # Application constants (prices, statuses)
+├── constants.ts    # Application constants (statuses)
 ├── lib/
 │   ├── auth.ts     # Supabase token validation
 │   ├── supabase.ts # Supabase client initialization
-│   ├── cashfree.ts # Cashfree orders + payment links
-│   ├── events.ts   # Event registration lookups
+│   ├── events.ts   # Event registration (free for BIT/passes, Eventrr fees for others)
+│   ├── delegate.ts # Delegate booking state (solo + group)
+│   ├── accommodation.ts # Accommodation booking state
+│   ├── reconcile.ts # Shared pending-payment re-check
 │   ├── eventrr.ts  # Eventrr client + webhook verification
 │   ├── alumni.ts   # Alumni booking state
 │   └── utils.ts    # Utility functions
@@ -164,13 +181,14 @@ src/
     ├── root.ts     # Root routes
     ├── alumni.ts   # Alumni registration
     ├── delegate.ts # Delegate portal (solo + group rooms)
+    ├── accommodation.ts # Accommodation booking
     ├── eventrr.ts  # Eventrr webhook
-    └── event.ts    # Event registration lookups
+    └── event.ts    # Event registration
 ```
 
 ## Lore
 
-The main goal of this project, apart from providing backend services for Technika 27, is to build a backend that is secure, simple and easy to hand over. Supabase handles auth and data, so users, profiles and registrations live in one PostgreSQL database protected by row-level security. Cashfree handles payments, and every payment is verified on the server against the gateway instead of trusting the browser.
+The main goal of this project, apart from providing backend services for Technika 27, is to build a backend that is secure, simple and easy to hand over. Supabase handles auth and data, so users, profiles and registrations live in one PostgreSQL database protected by row-level security. Eventrr handles payments, and every payment is verified on the server against the gateway instead of trusting the browser.
 
 The delegate system is the heart of the fest's registrations: solo passes, group rooms where the captain pays once for the whole contingent, fees computed on the server, and BIT Patna rules enforced at the API level. It powers the Harry Potter themed Technika 27 frontend, and every endpoint is shaped to match what that frontend expects.
 

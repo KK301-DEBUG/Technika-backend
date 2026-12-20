@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from "fastify";
 import * as z from "zod";
 import { validateAuthToken, AuthUser } from "../lib/auth";
+import { alumniBlock, assertAllowed } from "../lib/eligibility";
 import { supabase } from "../lib/supabase";
 import { FRONT_END_BASE_URL, PaymentStatus } from "../constants";
 import { activePaymentUrl, eventrr } from "../lib/eventrr";
@@ -41,6 +42,7 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
       return { error: true, message: "Invalid request body", details: z.flattenError(parsed.error) };
     }
     if (!ALUMNI_EVENT_ID) throw new HttpError(503, "Alumni payments are not configured yet.");
+    await assertAllowed(alumniBlock, user);
 
     const { name, phone, yearOfPassing } = parsed.data;
     const email = user.email?.trim().toLowerCase();
@@ -170,7 +172,9 @@ const alumni: FastifyPluginAsync = async (fastify): Promise<void> => {
 
     if (!row) {
       reply.status(404);
-      return { status: "unregistered" };
+      // `blocked`: why this user can't register (shown instead of the form).
+      const blocked = await alumniBlock(user);
+      return { status: "unregistered", ...(blocked && { blocked }) };
     }
 
     return {

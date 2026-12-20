@@ -1,7 +1,7 @@
 {
   "name": "technika-backend",
   "version": "1.0.0",
-  "description": "Technika Backend Server - Alumni & Delegate Registration",
+  "description": "Technika Backend Server - Alumni, Delegate, Accommodation & Event Registration",
   "main": "app.ts",
   "scripts": {
     "build": "tsc",
@@ -22,7 +22,6 @@
     "@fastify/rate-limit": "^11.3.0",
     "@sentry/node": "^10.30.0",
     "@supabase/supabase-js": "^2.45.0",
-    "cashfree-pg": "^4.3.4",
     "dotenv": "^16.1.4",
     "fastify": "^5.0.0",
     "nanoid": "^5.1.6",
@@ -34,10 +33,5 @@
     "fastify-tsconfig": "^3.0.0",
     "tsx": "^4.21.0",
     "typescript": "~5.9.2"
-  },
-  "pnpm": {
-    "overrides": {
-      "axios": "^1.22.0"
-    }
   }
 }
