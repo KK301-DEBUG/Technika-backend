@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from "fastify";
 import { eventrr } from "../lib/eventrr";
 import { reconcilePendingAlumni } from "../lib/alumni";
+import { reconcilePendingEvents } from "../lib/events";
 import { reconcilePendingDelegates } from "../lib/delegate";
 import { reconcilePendingAccommodation } from "../lib/accommodation";
 
@@ -21,6 +22,7 @@ const reconcile: FastifyPluginAsync = async (fastify): Promise<void> => {
     running = true;
     for (const [kind, reconcileKind] of [
       ["alumni", reconcilePendingAlumni],
+      ["event", reconcilePendingEvents],
       ["delegate", reconcilePendingDelegates],
       ["accommodation", reconcilePendingAccommodation],
     ] as const) {
