@@ -17,8 +17,8 @@ All endpoints except `/`, `/health` and the webhooks need the user's Supabase ac
 Paid through [Eventrr](https://eventrr-api-staging.onrender.com/docs/api/). The price is the `ticket_price` of the Eventrr event set in `EVENTRR_ALUMNI_EVENT_ID`.
 
 - `POST /alumni/register`: Register as an alumni. Body `{ name, phone, yearOfPassing }`. The ticket email is always the signed-in account's (a body `email` is ignored). `yearOfPassing` is 1955 to the current year. Rate limit: 10/min per user. Returns `{ status: "pending_payment", bookingId, paymentUrl }` (open `paymentUrl` to pay) or `{ status: "confirmed" }`. Calling it again resumes the same booking and refreshes an expired link.
-- `GET /alumni/status`: Get your alumni registration status (`pending_payment | confirmed | failed`, 404 = unregistered). Reads saved status from Supabase. Rate limit: 30/min per user.
-- `POST /alumni/refresh`: Send `{"action":"status"}` to check payment with Eventrr, or `{"action":"resume"}` to continue checkout on the existing booking. Resume reuses a valid link. Rate limit: 10/min per user.
+- `GET /alumni/status`: Get your alumni registration status (`pending_payment | confirmed | failed`, 404 = `{ status: "unregistered", blocked? }`). Reads saved status from Supabase. Rate limit: 30/min per user.
+- `POST /alumni/refresh`: Send `{"action":"status"}` to check payment with Eventrr, or `{"action":"resume"}` (default) to continue checkout on the existing booking. Returns `{ status, bookingId, ticketId?, paymentUrl? }` (resume reuses a valid link). Rate limit: 10/min per user.
 - `GET /alumni/qr`: Return the QR value of your paid alumni ticket. Rate limit: 30/min per user.
 
 Alumni responses are sent with `Cache-Control: no-store`. Registering again: paid → `confirmed`; unpaid → always the same booking, reusing a valid link (if the link can't be refreshed, a 502 "Payment link unavailable, try again." and the next try reuses it); only a booking cancelled on Eventrr is replaced by a new one. A payable booking is never replaced, so no payment can be orphaned.
@@ -58,7 +58,7 @@ Alumni responses are sent with `Cache-Control: no-store`. Registering again: pai
 #### Rules
 
 - `status` is `none | pending | confirmed | failed`. Conflicts (already in a room, already registered, room already paid) return **409**.
-- **Who may buy what** (same as 2K25, `src/lib/eligibility.ts`): BIT Patna students get no delegate pass, accommodation or alumni pass (their pass is issued offline); paid alumni get no delegate pass or accommodation; paid delegates get no alumni pass. Blocked requests return **403** with the reason, and the `/delegate/status/user`, `/accommodation/status` and `/alumni/status` 404 responses carry it as `blocked` so the site can show it before the form.
+- **Who may buy what** (same as 2K25, `src/lib/eligibility.ts`): BIT Patna students (verified roll-number email or `profiles.is_bit`) get no delegate pass, accommodation or alumni pass (their pass is issued offline); paid alumni get no delegate pass or accommodation; paid delegates get no alumni pass. Blocked requests return **403** with the reason, and the `/delegate/status/user`, `/accommodation/status` and `/alumni/status` 404 responses carry it as `blocked` so the site can show it before the form.
 - Fees come from Eventrr: the `ticket_price` of `EVENTRR_DELEGATE_EVENT_ID` (₹699) per person. A solo pass is one ticket; a group room is one booking of N tickets paid by the owner. No discounts. Keep `fees` in the frontend's `src/lib/delegate/config.ts` in sync for display.
 - Rooms hold at most **10** delegates (Eventrr's per-booking limit); joining a full room returns 409.
 - Pending payments are re-checked with Eventrr on every status read, by the Eventrr webhook (`metadata.kind = "delegate"`) and by the 2-minute reconcile.
@@ -82,9 +82,9 @@ Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVE
 
 Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS` and `SOLO_SLUGS` in `src/lib/events.ts` in sync). Run migrations `008` and `009` first.
 
-- `GET /event/registration-status`: `{ eligible, access: "all" | "solo" | null, fees: { [slug]: rupees }, events: { [slug]: status } }`. `fees` is for this user: 0 = free, unlisted = closed. Pending payments are re-checked with Eventrr.
-- `POST /event/:slug/register`: body `{ name, phone }` for paid events (a pending one may resend it empty). Returns `{ status: "confirmed" }` or `{ status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown slug.
-- `GET /event/registered`: `{ events: { [slug]: status } }` (dashboard, common room).
+- `GET /event/registration-status`: `{ success: true, eligible, access: "all" | "solo" | null, fees: { [slug]: rupees }, events: { [slug]: status } }`. `fees` is for this user: 0 = free, unlisted = closed. Pending payments are re-checked with Eventrr.
+- `POST /event/:slug/register`: body `{ name, phone }` for paid events (a pending one may resend it empty). Returns `{ success: true, status: "confirmed" }` or `{ success: true, status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown slug.
+- `GET /event/registered`: `{ success: true, events: { [slug]: status } }` (dashboard, common room).
 
 ## Security notes
 
@@ -168,6 +168,7 @@ src/
 ├── lib/
 │   ├── auth.ts     # Supabase token validation
 │   ├── supabase.ts # Supabase client initialization
+│   ├── eligibility.ts # Cross-pass & BIT student eligibility rules
 │   ├── events.ts   # Event registration (free BIT / solo passes, Eventrr fees for others)
 │   ├── delegate.ts # Delegate booking state (solo + group)
 │   ├── accommodation.ts # Accommodation booking state
