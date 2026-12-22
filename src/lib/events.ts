@@ -28,24 +28,64 @@ export const EVENT_SLUGS: ReadonlySet<string> = new Set([
   "battle-for-booyah", "escape-room", "creator-war",
 ]);
 
-/** `entryMode: "Solo"` events: free for paid alumni and delegate passes. */
+/** Free for paid alumni and delegate passes (`entryMode: "Solo"`; for youth-parliament, its solo entry). */
 export const SOLO_SLUGS: ReadonlySet<string> = new Set([
   "multisim-maverick", "cad-modelling", "speed-typing", "solo-saga", "raag-unreleased",
   "musical-marvel", "ekanki", "poetry", "kavi-sammelan", "youth-parliament", "storytelling",
   "speed-cubing",
 ]);
 
+/** Used where no maximum is decided yet. */
+const TEAM_LIMIT = 30;
+
+/**
+ * Team sizes including the leader (2K25 sizes where the event existed).
+ * `solo`: may also be entered alone. Events not listed are solo only.
+ * Sent to the frontend by /event/registration-status.
+ */
+export const TEAM_SIZES: Readonly<Record<string, { min: number; max: number; solo?: true }>> = {
+  hackathon: { min: 2, max: 4 },
+  "competitive-programming": { min: 2, max: 2, solo: true },
+  "ampere-assemble": { min: 2, max: 3, solo: true },
+  "robo-war": { min: 2, max: 5 },
+  "robo-soccer": { min: 2, max: 5 },
+  "robo-race-dirt-race": { min: 2, max: 5 },
+  "tall-tower": { min: 2, max: 3 },
+  "bridge-the-gap": { min: 2, max: 3 },
+  "startup-sphere": { min: 2, max: 4, solo: true },
+  "brain-brawl": { min: 2, max: 2, solo: true },
+  "utility-bot": { min: 4, max: 4 },
+  "prompt-race": { min: 2, max: 3 },
+  "campus-quest": { min: 2, max: 4 },
+  exuberance: { min: 3, max: 14 },
+  "synced-showdown": { min: 2, max: 2 },
+  "fusion-fiesta": { min: 2, max: 6 },
+  matargasthi: { min: 8, max: 10 },
+  hulchul: { min: 10, max: 25 },
+  "youth-parliament": { min: 2, max: TEAM_LIMIT, solo: true }, // size not decided yet
+  "fashion-insta": { min: 2, max: 14, solo: true },
+  "paint-ball": { min: 2, max: TEAM_LIMIT }, // size not decided yet
+  "e-gaming": { min: 2, max: TEAM_LIMIT, solo: true }, // depends on the game
+  "bgmi-blitz": { min: 2, max: 4 },
+  "legacy-of-valor": { min: 2, max: 5 },
+  "battle-for-booyah": { min: 4, max: 4 },
+  "escape-room": { min: 2, max: 4 },
+  "creator-war": { min: 2, max: 2, solo: true },
+};
+
 /**
  * Paid events, from EVENTRR_EVENT_IDS (JSON): { "<slug>": "<Eventrr event id>" }.
  * The fee is the Eventrr event's `ticket_price`; pausing it on Eventrr closes
  * paid registration. Unlisted events have no paid registration.
+ * Events with a separate team fee also list "<slug>:team"; the plain slug is
+ * then the solo (per participant) fee.
  */
 function parseConfig(raw: string | undefined): Map<string, string> {
   const map = new Map<string, string>();
   if (!raw) return map;
   try {
     for (const [slug, id] of Object.entries(JSON.parse(raw) ?? {})) {
-      if (EVENT_SLUGS.has(slug) && typeof id === "string" && id) map.set(slug, id);
+      if (EVENT_SLUGS.has(slug.replace(/:team$/, "")) && typeof id === "string" && id) map.set(slug, id);
     }
   } catch {
     console.error("EVENTRR_EVENT_IDS is not valid JSON; paid event registration is closed.");
@@ -55,7 +95,11 @@ function parseConfig(raw: string | undefined): Map<string, string> {
 
 const PAID = parseConfig(process.env.EVENTRR_EVENT_IDS);
 
-export const eventrrEventId = (slug: string): string | undefined => PAID.get(slug);
+export type Entry = "solo" | "team";
+
+const feeKey = (slug: string, entry: Entry) => (entry === "team" ? `${slug}:team` : slug);
+
+export const eventrrEventId = (slug: string, entry: Entry = "solo"): string | undefined => PAID.get(feeKey(slug, entry));
 
 /* ── Fees (each cached 5 min; a failed lookup never closes an event) ── */
 
@@ -103,13 +147,21 @@ export async function freeAccess(user: AuthUser): Promise<FreeAccess> {
   return alumni || delegate ? "solo" : null;
 }
 
-/** What each event costs this user: 0 = free, n = rupees. Unlisted = can't register. */
-export async function feesFor(access: FreeAccess): Promise<Record<string, number>> {
-  const fees: Record<string, number> = { ...(await getEventFees()) };
+/**
+ * What each event costs this user: 0 = free, n = rupees. Unlisted = can't register.
+ * `teamFees` only has events with a separate team fee (none for BIT: all free).
+ */
+export async function feesFor(access: FreeAccess): Promise<Record<"fees" | "teamFees", Record<string, number>>> {
+  const fees: Record<string, number> = {};
+  const teamFees: Record<string, number> = {};
+  for (const [key, fee] of Object.entries(await getEventFees())) {
+    if (!key.endsWith(":team")) fees[key] = fee;
+    else if (access !== "all") teamFees[key.slice(0, -":team".length)] = fee;
+  }
   for (const slug of EVENT_SLUGS) {
     if (access === "all" || (access === "solo" && SOLO_SLUGS.has(slug))) fees[slug] = 0;
   }
-  return fees;
+  return { fees, teamFees };
 }
 
 /* ── Registrations ─────────────────────────────────────────────── */
@@ -131,17 +183,16 @@ export const toPhoneDigits = (value: string): string => {
   return digits.length === 10 ? `91${digits}` : digits;
 };
 
-/**
- * Name + phone saved at signup, for free registrations (they have no form).
- * Missing or unusable values are left out; they never block a registration.
- */
-export async function savedContact(user: AuthUser): Promise<{ name?: string; phone?: string }> {
-  const { data, error } = await supabase.from("profiles").select("full_name, phone").eq("id", user.id).maybeSingle();
+/** Name, phone and college saved at signup. Missing or unusable values are left out. */
+export async function savedContact(user: AuthUser): Promise<{ name?: string; phone?: string; college?: string }> {
+  const { data, error } = await supabase.from("profiles").select("full_name, phone, college").eq("id", user.id).maybeSingle();
   if (error) console.error("Failed to read profile for event registration:", error.message);
   const meta = user.user_metadata ?? {};
   const name = String(data?.full_name?.trim() || meta.full_name || meta.display_name || meta.name || "").trim();
   const phone = toPhoneDigits(String(data?.phone || meta.phone || ""));
+  const college = String(data?.college?.trim() || meta.college || "").trim();
   return {
+    ...(college.length >= 2 && college.length <= 160 && { college }),
     ...(name.length >= 2 && name.length <= 120 && { name }),
     ...(/^\d{8,15}$/.test(phone) && { phone }),
   };

@@ -1,7 +1,7 @@
 /**
  * Creates one Eventrr event per paid festival event and prints EVENTRR_EVENT_IDS.
  * Fees: registration fee sheet (Technika '27). Keys: `slug` in the frontend's
- * src/lib/events-data.ts. Safe to re-run: events that already exist (same
+ * src/lib/events-data.ts, plus ":team" for a separate team fee. Safe to re-run: events that already exist (same
  * name) are reused, never duplicated.
  *
  *   pnpm tsx scripts/create-event-tickets.ts           # dry run
@@ -32,6 +32,10 @@ const EVENTS: { slug: string; name: string; price: number }[] = [
   { slug: "ekanki", name: "Ekanki (Mono Act)", price: 149 },
   { slug: "matargasthi", name: "Matargasthi (Group Act)", price: 599 },
   { slug: "kavi-sammelan", name: "Kavi Sammelan (Sufi Night)", price: 149 },
+  { slug: "youth-parliament", name: "Youth Parliament (Participant)", price: 149 },
+  { slug: "youth-parliament:team", name: "Youth Parliament (Team)", price: 499 },
+  { slug: "fashion-insta", name: "Fashion Insta (Participant)", price: 199 },
+  { slug: "fashion-insta:team", name: "Fashion Insta (Team)", price: 699 },
   // Fun & Arena
   { slug: "speed-cubing", name: "Speed Cubing", price: 149 },
   { slug: "bgmi-blitz", name: "BGMI Blitz", price: 149 },
@@ -91,7 +95,7 @@ async function main() {
         description: `Technika '27 registration: ${ev.name}. One registration per person or team.`,
         metadata: { kind: "event", slug: ev.slug },
       },
-      `technika27-event-${ev.slug}`,
+      `technika27-event-${ev.slug.replace(":", "-")}`,
     );
     console.log(`created  ${created.id}  ₹${ev.price}  ${name}  livemode=${created.livemode}`);
     ids[ev.slug] = created.id;
