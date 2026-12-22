@@ -57,29 +57,41 @@ const PAID = parseConfig(process.env.EVENTRR_EVENT_IDS);
 
 export const eventrrEventId = (slug: string): string | undefined => PAID.get(slug);
 
-/* ── Fees (cached; Eventrr is only asked every 5 min) ──────────── */
+/* ── Fees (each cached 5 min; a failed lookup never closes an event) ── */
 
 const PRICE_TTL_MS = 5 * 60 * 1000;
-let cache: { at: number; value: Record<string, number> } | null = null;
+/** While Eventrr is failing, a known fee is reused this long before asking again. */
+const STALE_TTL_MS = 30 * 1000;
+/** `fee: null` = paused on Eventrr. */
+const feeCache = new Map<string, { fee: number | null; expires: number }>();
+let refreshing: Promise<void> | null = null;
+
+async function refreshFee(slug: string, id: string): Promise<void> {
+  try {
+    const ev = await eventrr.getEvent(id).catch(() => eventrr.getEvent(id)); // one retry
+    feeCache.set(slug, { fee: ev.status === "paused" ? null : ev.ticket_price / 100, expires: Date.now() + PRICE_TTL_MS });
+  } catch (err) {
+    console.error(`Eventrr: fee lookup failed for ${slug}:`, err instanceof Error ? err.message : err);
+    // Keep the last known fee. With none, store nothing: the next request asks again.
+    const last = feeCache.get(slug);
+    if (last) last.expires = Date.now() + STALE_TTL_MS;
+  }
+}
 
 /** `{ [slug]: fee in rupees }` for paid events that are open. */
 export async function getEventFees(): Promise<Record<string, number>> {
-  if (cache && Date.now() - cache.at < PRICE_TTL_MS) return cache.value;
-  const entries = await Promise.all(
-    [...PAID].map(async ([slug, id]): Promise<[string, number] | null> => {
-      try {
-        const ev = await eventrr.getEvent(id);
-        return ev.status === "paused" ? null : [slug, ev.ticket_price / 100];
-      } catch {
-        // Eventrr hiccup: keep the last known fee.
-        const last = cache?.value[slug];
-        return last === undefined ? null : [slug, last];
-      }
-    }),
-  );
-  const value = Object.fromEntries(entries.filter((e) => e !== null));
-  cache = { at: Date.now(), value };
-  return value;
+  const now = Date.now();
+  const due = [...PAID].filter(([slug]) => (feeCache.get(slug)?.expires ?? 0) <= now);
+  if (due.length > 0) {
+    // Simultaneous visitors share one refresh.
+    refreshing ??= Promise.all(due.map(([slug, id]) => refreshFee(slug, id)))
+      .then(() => undefined)
+      .finally(() => { refreshing = null; });
+    await refreshing;
+  }
+  const fees: Record<string, number> = {};
+  for (const [slug, { fee }] of feeCache) if (fee !== null) fees[slug] = fee;
+  return fees;
 }
 
 export type FreeAccess = "all" | "solo" | null;
