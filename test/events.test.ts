@@ -32,7 +32,10 @@ const users: Record<string, { id: string; email: string; email_confirmed_at?: st
 };
 const tables: Record<string, Row[]> = {
   event_registrations: [],
-  profiles: [{ id: "u-flag", is_bit: true }],
+  profiles: [
+    { id: "u-flag", is_bit: true },
+    { id: "u-bit", full_name: " Bittu B ", phone: "+91 98765 43210" },
+  ],
   alumni_registrations: [{ user_id: "u-alum", payment_status: "confirmed" }],
   delegate_registrations: [
     { user_id: "u-del", payment_status: "confirmed" },
@@ -199,6 +202,9 @@ test("free registrations: BIT any event, pass holders solo events; idempotent", 
   assert.equal((await register("tok-bit", "robo-soccer")).json().status, "confirmed");
   assert.equal(tables.event_registrations.filter((r) => r.user_id === "u-bit").length, 2);
   assert.equal(rowOf("tok-bit", "robo-war").amount_paise, 0);
+  // Name + phone come from the signup profile; without one it still registers.
+  assert.equal(rowOf("tok-bit", "robo-war").name, "Bittu B");
+  assert.equal(rowOf("tok-bit", "robo-war").phone, "919876543210");
 
   assert.equal((await register("tok-del", "solo-saga")).json().status, "confirmed");
   assert.equal((await register("tok-alum", "poetry")).json().status, "confirmed");

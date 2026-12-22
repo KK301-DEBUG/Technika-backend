@@ -125,6 +125,28 @@ export interface EventRow {
   eventrr_booking_id: string | null;
 }
 
+/** Digits with country code (91 added to 10-digit numbers). */
+export const toPhoneDigits = (value: string): string => {
+  const digits = value.replace(/\D/g, "");
+  return digits.length === 10 ? `91${digits}` : digits;
+};
+
+/**
+ * Name + phone saved at signup, for free registrations (they have no form).
+ * Missing or unusable values are left out; they never block a registration.
+ */
+export async function savedContact(user: AuthUser): Promise<{ name?: string; phone?: string }> {
+  const { data, error } = await supabase.from("profiles").select("full_name, phone").eq("id", user.id).maybeSingle();
+  if (error) console.error("Failed to read profile for event registration:", error.message);
+  const meta = user.user_metadata ?? {};
+  const name = String(data?.full_name?.trim() || meta.full_name || meta.display_name || meta.name || "").trim();
+  const phone = toPhoneDigits(String(data?.phone || meta.phone || ""));
+  return {
+    ...(name.length >= 2 && name.length <= 120 && { name }),
+    ...(/^\d{8,15}$/.test(phone) && { phone }),
+  };
+}
+
 /** Stores an Eventrr booking's state on its event registration. Idempotent. */
 export async function applyEventBooking(booking: Booking): Promise<PaymentStatus> {
   const status = toPaymentStatus(booking.status);

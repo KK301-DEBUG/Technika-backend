@@ -12,6 +12,8 @@ import {
   freeAccess,
   getEventRow,
   getRegisteredEvents,
+  savedContact,
+  toPhoneDigits,
 } from "../lib/events";
 import { FRONT_END_BASE_URL, PaymentStatus } from "../constants";
 import { HttpError } from "../lib/utils";
@@ -94,7 +96,7 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
         const { error } = await supabase
           .from("event_registrations")
           .upsert(
-            { user_id: user.id, event_slug: slug, status: PaymentStatus.Confirmed, amount_paise: 0, updated_at: new Date().toISOString() },
+            { user_id: user.id, event_slug: slug, ...(await savedContact(user)), status: PaymentStatus.Confirmed, amount_paise: 0, updated_at: new Date().toISOString() },
             { onConflict: "user_id,event_slug" },
           );
         if (error) throw new Error(`Failed to save event registration: ${error.message}`);
@@ -154,11 +156,10 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
 
 const PaidBodySchema = z.object({
   name: z.string().trim().min(2).max(120),
-  // Digits with country code (91 added to 10-digit numbers) for Eventrr's ^\+?[0-9]{8,15}$.
+  // For Eventrr's ^\+?[0-9]{8,15}$.
   phone: z
     .string()
-    .transform((v) => v.replace(/\D/g, ""))
-    .transform((v) => (v.length === 10 ? `91${v}` : v))
+    .transform(toPhoneDigits)
     .refine((v) => /^\d{8,15}$/.test(v), "Invalid phone number"),
 });
 
