@@ -9,31 +9,34 @@ import { PaymentStatus } from "../constants";
 /**
  * Event registration (Technika '27), as in 2K25:
  *   - BIT Patna students (verified BIT email or `profiles.is_bit`): every event free.
+ *     BIT_ONLY_SLUGS are open to them alone.
  *   - Paid alumni or delegate pass: solo events free, the rest paid.
  *   - Everyone else: pays the event's fee through Eventrr.
- * Events are identified by their slug. Keep EVENT_SLUGS and SOLO_SLUGS in
- * sync with `slug` / `entryMode: "Solo"` in the frontend's src/lib/events-data.ts.
+ * Events are identified by their slug. Keep EVENT_SLUGS, SOLO_SLUGS and
+ * BIT_ONLY_SLUGS in sync with `slug` / `entryMode: "Solo"` / `bitOnly` in the frontend's src/lib/events-data.ts.
  */
 export const EVENT_SLUGS: ReadonlySet<string> = new Set([
   // Technical
-  "hackathon", "competitive-programming", "ampere-assemble", "robo-war", "robo-soccer",
+  "hackathon", "competitive-programming", "ampere-assemble", "robo-war",
   "robo-race-dirt-race", "tall-tower", "bridge-the-gap", "startup-sphere", "multisim-maverick",
-  "cad-modelling", "brain-brawl", "utility-bot", "prompt-race", "campus-quest", "speed-typing",
+  "cad-modelling", "brain-brawl", "utility-bot", "prompt-race", "speed-typing",
   // Cultural
-  "solo-saga", "exuberance", "synced-showdown", "raag-unreleased", "fusion-fiesta",
-  "musical-marvel", "ekanki", "matargasthi", "hulchul", "poetry", "kavi-sammelan",
-  "youth-parliament", "fashion-insta", "storytelling",
+  "solo-saga", "exuberance", "raag-unreleased", "fusion-fiesta",
+  "ekanki", "matargasthi", "poetry", "kavi-sammelan",
+  "youth-parliament", "fashion-insta", "wall-painting", "pencil-sketching", "art-attack",
   // Fun & Arena
-  "speed-cubing", "paint-ball", "e-gaming", "bgmi-blitz", "legacy-of-valor",
-  "battle-for-booyah", "escape-room", "creator-war",
+  "campus-quest", "speed-cubing", "e-gaming", "bgmi-blitz", "legacy-of-valor",
+  "battle-for-booyah", "creator-war",
 ]);
 
 /** Free for paid alumni and delegate passes (`entryMode: "Solo"`; for youth-parliament, its solo entry). */
 export const SOLO_SLUGS: ReadonlySet<string> = new Set([
   "multisim-maverick", "cad-modelling", "speed-typing", "solo-saga", "raag-unreleased",
-  "musical-marvel", "ekanki", "poetry", "kavi-sammelan", "youth-parliament", "storytelling",
-  "speed-cubing",
+  "ekanki", "poetry", "kavi-sammelan", "youth-parliament", "pencil-sketching", "speed-cubing",
 ]);
+
+/** Closed to everyone else, even with a pass or a fee set (`bitOnly` in the frontend). */
+export const BIT_ONLY_SLUGS: ReadonlySet<string> = new Set(["campus-quest"]);
 
 /** Used where no maximum is decided yet. */
 const TEAM_LIMIT = 30;
@@ -48,7 +51,6 @@ export const TEAM_SIZES: Readonly<Record<string, { min: number; max: number; sol
   "competitive-programming": { min: 2, max: 2, solo: true },
   "ampere-assemble": { min: 2, max: 3, solo: true },
   "robo-war": { min: 2, max: 5 },
-  "robo-soccer": { min: 2, max: 5 },
   "robo-race-dirt-race": { min: 2, max: 5 },
   "tall-tower": { min: 2, max: 3 },
   "bridge-the-gap": { min: 2, max: 3 },
@@ -58,18 +60,16 @@ export const TEAM_SIZES: Readonly<Record<string, { min: number; max: number; sol
   "prompt-race": { min: 2, max: 3 },
   "campus-quest": { min: 2, max: 4 },
   exuberance: { min: 3, max: 14 },
-  "synced-showdown": { min: 2, max: 2 },
   "fusion-fiesta": { min: 2, max: 6 },
   matargasthi: { min: 8, max: 10 },
-  hulchul: { min: 10, max: 25 },
   "youth-parliament": { min: 2, max: TEAM_LIMIT, solo: true }, // size not decided yet
   "fashion-insta": { min: 2, max: 14, solo: true },
-  "paint-ball": { min: 2, max: TEAM_LIMIT }, // size not decided yet
+  "wall-painting": { min: 2, max: TEAM_LIMIT, solo: true }, // size not decided yet
+  "art-attack": { min: 2, max: TEAM_LIMIT, solo: true }, // size not decided yet
   "e-gaming": { min: 2, max: TEAM_LIMIT, solo: true }, // depends on the game
   "bgmi-blitz": { min: 2, max: 4 },
   "legacy-of-valor": { min: 2, max: 5 },
   "battle-for-booyah": { min: 4, max: 4 },
-  "escape-room": { min: 2, max: 4 },
   "creator-war": { min: 2, max: 2, solo: true },
 };
 
@@ -155,6 +155,7 @@ export async function feesFor(access: FreeAccess): Promise<Record<"fees" | "team
   const fees: Record<string, number> = {};
   const teamFees: Record<string, number> = {};
   for (const [key, fee] of Object.entries(await getEventFees())) {
+    if (access !== "all" && BIT_ONLY_SLUGS.has(key.replace(/:team$/, ""))) continue;
     if (!key.endsWith(":team")) fees[key] = fee;
     else if (access !== "all") teamFees[key.slice(0, -":team".length)] = fee;
   }

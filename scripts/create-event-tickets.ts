@@ -41,7 +41,6 @@ const EVENTS: { slug: string; name: string; price: number }[] = [
   { slug: "bgmi-blitz", name: "BGMI Blitz", price: 149 },
   { slug: "legacy-of-valor", name: "Legacy of Valor", price: 149 },
   { slug: "battle-for-booyah", name: "Battle for Booyah", price: 149 },
-  { slug: "escape-room", name: "Escape Room", price: 149 },
   { slug: "creator-war", name: "Creator War", price: 199 },
 ];
 

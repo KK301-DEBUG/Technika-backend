@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabase";
 import { activePaymentUrl, eventrr } from "../lib/eventrr";
 import {
   applyEventBooking,
+  BIT_ONLY_SLUGS,
   Entry,
   EVENT_SLUGS,
   EventRow,
@@ -82,6 +83,7 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
       if (type === "team" && !size) throw new HttpError(400, "This is a solo event.");
       if (type === "solo" && size && !size.solo) throw new HttpError(400, "This is a team event. Please refresh the page and add your team.");
       const access = await freeAccess(user);
+      if (access !== "all" && BIT_ONLY_SLUGS.has(slug)) throw new HttpError(403, "This event is only for BIT Patna students.");
       const { fees, teamFees } = await feesFor(access);
       // Which fee applies: most team events have one fee, some a separate team fee.
       // BIT students are free either way.

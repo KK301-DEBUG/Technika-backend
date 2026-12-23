@@ -76,14 +76,15 @@ Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVE
 
 ### Events
 
-- **BIT Patna students** (verified roll-number email or `profiles.is_bit`): every event free.
+- **BIT Patna students** (verified roll-number email or `profiles.is_bit`): every event free, including Campus Quest, which is only for BIT Patna students.
 - **Paid alumni or delegate pass:** solo events free (`SOLO_SLUGS`), other events at their fee.
 - **Everyone else:** pays the event's fee through Eventrr.
+- **Campus Quest** (`campus-quest`) is reserved for BIT Patna students. It is hidden from fee listings and registration is rejected for all other users, including paid alumni and delegates.
 
-Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS` and `SOLO_SLUGS` in `src/lib/events.ts` in sync). Run migrations `008` and `009` first.
+Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS`, `SOLO_SLUGS` and `BIT_ONLY_SLUGS` in `src/lib/events.ts` in sync with the frontend's event data). Run migrations `008` and `009` first.
 
 - `GET /event/registration-status`: `{ success: true, eligible, access: "all" | "solo" | null, fees: { [slug]: rupees }, events: { [slug]: status } }`. `fees` is for this user: 0 = free, unlisted = closed. Pending payments are re-checked with Eventrr.
-- `POST /event/:slug/register`: body `{ name, phone }` for paid events (a pending one may resend it empty). Returns `{ success: true, status: "confirmed" }` or `{ success: true, status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown slug.
+- `POST /event/:slug/register`: body `{ name, phone }` for paid events (a pending one may resend it empty). Returns `{ success: true, status: "confirmed" }` or `{ success: true, status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown or removed slug.
 - `GET /event/registered`: `{ success: true, events: { [slug]: status } }` (dashboard, common room).
 
 ### Merchandise
@@ -211,4 +212,3 @@ Along the way, this was a chance to go deeper into Fastify, SQL migrations and P
 ## Authors
 
 - [KK](https://github.com/KK301-DEBUG): Technika 27
-
