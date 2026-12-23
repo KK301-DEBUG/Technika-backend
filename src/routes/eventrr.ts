@@ -4,6 +4,7 @@ import { applyAlumniBooking } from "../lib/alumni";
 import { applyEventBooking } from "../lib/events";
 import { applyDelegateBooking } from "../lib/delegate";
 import { applyAccommodationBooking } from "../lib/accommodation";
+import { applyMerchBooking } from "../lib/merch";
 
 /**
  * Eventrr webhook: set the workspace `webhook_url` to `${BASE_URL}/eventrr/webhook`.
@@ -69,6 +70,9 @@ const eventrrWebhook: FastifyPluginAsync = async (fastify): Promise<void> => {
           break;
         case "accommodation":
           await applyAccommodationBooking(booking);
+          break;
+        case "merch":
+          await applyMerchBooking(booking);
           break;
       }
     }

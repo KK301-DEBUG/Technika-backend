@@ -86,6 +86,14 @@ Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee 
 - `POST /event/:slug/register`: body `{ name, phone }` for paid events (a pending one may resend it empty). Returns `{ success: true, status: "confirmed" }` or `{ success: true, status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown slug.
 - `GET /event/registered`: `{ success: true, events: { [slug]: status } }` (dashboard, common room).
 
+### Merchandise
+
+The Technika Zipper, paid through Eventrr. The price per piece is the `ticket_price` of `EVENTRR_MERCH_EVENT_ID` (₹999; keep `PRODUCT.price` in the frontend's `merch-experience.tsx` in sync for display). Open to every signed-in user, any number of orders, at most **10** pieces per order (Eventrr's per-booking limit). Run `supabase/migrations/011_merch_orders.sql` first. Statuses are `PAID | PENDING | FAILED`, as the merch page expects.
+
+- `POST /merch/order`: body `{ name, phone, college, item: { type: "jacket", size, quantity } }`, or `items: [...]` for several sizes (`items` wins if both are sent). Sizes: S, M, L, XL, XXL, 3XL. Returns `{ success, orderId, status, paymentUrl }`. Repeating an unpaid order with the same pieces resumes it. 503 while `EVENTRR_MERCH_EVENT_ID` is unset. Rate limit: 10/min per user.
+- `GET /merch/orders`: `{ success, orders: [{ id, paymentStatus, paymentUrl, amount, item, items }] }`, newest first. `item` sums up the order, `items` lists each size. The 5 newest unpaid orders are re-checked with Eventrr.
+- `GET /merch/order/:id`: one of your orders, re-checked with Eventrr while unpaid. Returns the same fields plus `orderId` and `status`.
+
 ## Security notes
 
 - CORS allows only `FRONT_END_BASE_URL` (and `localhost` when `NODE_ENV` is not `production`).
@@ -94,7 +102,7 @@ Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee 
 
 ## Tests
 
-`pnpm test` runs the alumni, delegate, accommodation and event tests against in-memory fakes of Supabase and Eventrr (no network or keys needed).
+`pnpm test` runs the alumni, delegate, accommodation, event and merch tests against in-memory fakes of Supabase and Eventrr (no network or keys needed).
 
 ## Database
 
@@ -109,6 +117,8 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 7. `007_accommodation.sql`: accommodation bookings.
 8. `008_event_registrations.sql`: event registrations (one row per user per event slug).
 9. `009_event_fees.sql`: payment columns for paid event registrations.
+10. `010_event_teams.sql`: team details for event registrations.
+11. `011_merch_orders.sql`: merchandise orders.
 
 ## Technologies Used
 
@@ -144,6 +154,7 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 | `EVENTRR_ALUMNI_EVENT_ID` | Eventrr event for alumni passes | Yes, for alumni |
 | `EVENTRR_DELEGATE_EVENT_ID` | Eventrr event for delegate passes (₹699 per person) | Yes, for delegates |
 | `EVENTRR_ACCOMMODATION_EVENT_ID` | Eventrr event for accommodation (₹1,499) | Yes, for accommodation |
+| `EVENTRR_MERCH_EVENT_ID` | Eventrr event for merchandise (₹999 per piece) | Yes, for merch |
 | `EVENTRR_EVENT_IDS` | Paid events: `{"<slug>":"<Eventrr event id>"}` (see Events) | No (no paid events) |
 | `SENTRY_DSN` | Sentry DSN for error tracking | No |
 | `SENTRY_DISABLED` | Set to `true` to turn Sentry off | No |
@@ -172,6 +183,7 @@ src/
 │   ├── events.ts   # Event registration (free BIT / solo passes, Eventrr fees for others)
 │   ├── delegate.ts # Delegate booking state (solo + group)
 │   ├── accommodation.ts # Accommodation booking state
+│   ├── merch.ts    # Merch items + order payment state
 │   ├── reconcile.ts # Shared pending-payment re-check
 │   ├── eventrr.ts  # Eventrr client + webhook verification
 │   ├── alumni.ts   # Alumni booking state
@@ -183,6 +195,7 @@ src/
     ├── alumni.ts   # Alumni registration
     ├── delegate.ts # Delegate portal (solo + group rooms)
     ├── accommodation.ts # Accommodation booking
+    ├── merch.ts    # Merchandise orders
     ├── eventrr.ts  # Eventrr webhook
     └── event.ts    # Event registration
 ```

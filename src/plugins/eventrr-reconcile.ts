@@ -4,6 +4,7 @@ import { reconcilePendingAlumni } from "../lib/alumni";
 import { reconcilePendingEvents } from "../lib/events";
 import { reconcilePendingDelegates } from "../lib/delegate";
 import { reconcilePendingAccommodation } from "../lib/accommodation";
+import { reconcilePendingMerch } from "../lib/merch";
 
 /**
  * Every 2 minutes, re-checks pending Eventrr bookings so payments are
@@ -25,6 +26,7 @@ const reconcile: FastifyPluginAsync = async (fastify): Promise<void> => {
       ["event", reconcilePendingEvents],
       ["delegate", reconcilePendingDelegates],
       ["accommodation", reconcilePendingAccommodation],
+      ["merch", reconcilePendingMerch],
     ] as const) {
       try {
         const { changed, failed } = await reconcileKind(eventrr.syncBooking);
