@@ -16,6 +16,7 @@ process.env.EVENTRR_EVENT_IDS = JSON.stringify({
   "robo-war": "evt_rw", "solo-saga": "evt_solo", "bgmi-blitz": "evt_paused", "campus-quest": "evt_cq", "escape-room": "evt_removed", "not-an-event": "evt_x",
   "fashion-insta": "evt_fs", "fashion-insta:team": "evt_ft", "youth-parliament": "evt_ys", "youth-parliament:team": "evt_yt",
   "not-an-event:team": "evt_x",
+  hackathon: "evt_VPBHzarxzn41mSoKSf8o",
   "competitive-programming": "evt_cp",
   "competitive-programming:team": "evt_cp_team",
 });
@@ -105,7 +106,7 @@ function supabaseFetch(url: URL, init: RequestInit): Response {
 const bookings = new Map<string, Row>();
 const byIdem = new Map<string, string>();
 const prices: Record<string, number> = { evt_rw: 19900, evt_solo: 14900, evt_paused: 14900, evt_cq: 9900, evt_removed: 14900, evt_fs: 19900, evt_ft: 69900, evt_ys: 14900, evt_yt: 49900 };
-Object.assign(prices, { evt_cp: 14900, evt_cp_team: 29900 });
+Object.assign(prices, { evt_VPBHzarxzn41mSoKSf8o: 49900, evt_cp: 14900, evt_cp_team: 29900 });
 
 function eventrrFetch(url: URL, init: RequestInit): Response {
   const json = (body: unknown, status = 200) =>
@@ -202,7 +203,7 @@ test("registration-status: fees per user (BIT all free, pass solo free, others p
     assert.equal(s.access, null);
     assert.equal(s.eligible, false);
     // Paused on Eventrr = closed; unknown slugs in the config are ignored.
-    assert.deepEqual(s.fees, { "robo-war": 199, "solo-saga": 149, "fashion-insta": 199, "youth-parliament": 149, "competitive-programming": 149 });
+    assert.deepEqual(s.fees, { "robo-war": 199, "solo-saga": 149, "fashion-insta": 199, "youth-parliament": 149, hackathon: 499, "competitive-programming": 149 });
     assert.deepEqual(s.teamFees, { "fashion-insta": 699, "youth-parliament": 499 });
     assert.deepEqual(s.events, {});
   }
@@ -427,4 +428,22 @@ test("existing Competitive Programming team bookings can finish without changing
   assert.equal(rowOf(token, slug), row);
   assert.equal(row.entry, "team");
   assert.deepEqual(row.members, [member]);
+});
+
+test("Hackathon enforces 2–4 people and supports paid, resumed, and BIT-free teams", async () => {
+  const slug = "hackathon";
+  assert.deepEqual((await call("tok-paid-events", "GET", "/event/registration-status")).json().teams[slug], { min: 2, max: 4 });
+  for (const size of [1, 5]) {
+    assert.equal((await register("tok-paid-events", slug, { ...details, entry: "team", ...team(size) })).statusCode, 400);
+  }
+  assert.equal((await register("tok-paid-events", slug, { ...details, entry: "solo" })).statusCode, 400);
+  const paid = await register("tok-paid-events", slug, { ...details, entry: "team", ...team(4) });
+  assert.equal(paid.json().status, "pending_payment", paid.body);
+  const paidRow = rowOf("tok-paid-events", slug);
+  assert.equal(bookings.get(paidRow.eventrr_booking_id)?.event_id, "evt_VPBHzarxzn41mSoKSf8o");
+  assert.equal(paidRow.members.length, 3);
+  assert.equal((await register("tok-paid-events", slug, {})).json().paymentUrl, paid.json().paymentUrl);
+  assert.equal((await register("tok-bit-events", slug, { entry: "team", ...team() })).json().status, "confirmed");
+  assert.equal(rowOf("tok-bit-events", slug).amount_paise, 0);
+  assert.equal(rowOf("tok-bit-events", slug).members.length, 1);
 });
