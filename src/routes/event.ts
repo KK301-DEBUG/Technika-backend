@@ -77,10 +77,14 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
       let row = await getEventRow(user.id, slug);
       if (row?.status === PaymentStatus.Confirmed) return { success: true, status: PaymentStatus.Confirmed };
 
-      const requested = (request.body as { entry?: unknown } | null | undefined)?.entry;
+      const body = request.body as { entry?: unknown; members?: unknown } | null | undefined;
+      const requested = body?.entry;
       const size = TEAM_SIZES[slug];
       const type: Entry = requested === "team" || (requested === undefined && size && !size.solo) ? "team" : "solo";
       if (type === "team" && !size) throw new HttpError(400, "This is a solo event.");
+      if (slug === "competitive-programming" && Array.isArray(body?.members) && body.members.length > 0) {
+        throw new HttpError(400, "This is a solo event.");
+      }
       if (type === "solo" && size && !size.solo) throw new HttpError(400, "This is a team event. Please refresh the page and add your team.");
       const access = await freeAccess(user);
       if (access !== "all" && BIT_ONLY_SLUGS.has(slug)) throw new HttpError(403, "This event is only for BIT Patna students.");
@@ -89,7 +93,10 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
       // BIT students are free either way.
       const entry: Entry = type === "team" && access !== "all" && eventrrEventId(slug, "team") ? "team" : "solo";
       const fee = (entry === "team" ? teamFees : fees)[slug];
-      if (fee === undefined) throw new HttpError(403, "Registration for this event is not open for your account yet.");
+      const retiredTeamBooking = !size && row?.entry === "team" && Boolean(row.eventrr_booking_id);
+      const registrationClosed = () => new HttpError(403, "Registration for this event is not open for your account yet.");
+      if (fee === undefined && !retiredTeamBooking) throw registrationClosed();
+      const requiresPayment = fee !== undefined && fee > 0;
 
       // Checked before an older booking is touched. Not needed to resume one.
       const readDetails = async () => {
@@ -105,7 +112,7 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
         }
         const { entry: _entry, members = [], ...given } = parsed.data;
         const leader = { ...(await savedContact(user)), ...given };
-        if ((fee > 0 || type === "team") && !(leader.name && leader.phone)) {
+        if ((requiresPayment || type === "team") && !(leader.name && leader.phone)) {
           throw new HttpError(400, "Please enter your name and a valid phone number.");
         }
         if (type === "team" && (members.length + 1 < size.min || members.length + 1 > size.max)) {
@@ -114,7 +121,7 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
         }
         return { ...leader, email: user.email?.trim().toLowerCase(), entry: type, members: type === "team" ? members : [] };
       };
-      let details = requested !== undefined || !row?.eventrr_booking_id ? await readDetails() : null;
+      let details = !retiredTeamBooking && (requested !== undefined || !row?.eventrr_booking_id) ? await readDetails() : null;
 
       // A booking from before (e.g. when the user had no pass yet): keep it if paid.
       if (row?.eventrr_booking_id) {
@@ -123,7 +130,9 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
         if (status === PaymentStatus.Confirmed) return { success: true, status };
         // Without an explicit choice, resume whichever entry was started.
         const switched = requested !== undefined && booking.event_id !== eventrrEventId(slug, entry);
-        const resume = requested === undefined ? fee > 0 || (access !== "all" && booking.event_id === eventrrEventId(slug, "team")) : fee > 0 && !switched;
+        const resume = retiredTeamBooking || (requested === undefined
+          ? requiresPayment || (access !== "all" && booking.event_id === eventrrEventId(slug, "team"))
+          : requiresPayment && !switched);
         if (status === PaymentStatus.PendingPayment && resume) {
           const paymentUrl = await activePaymentUrl(booking).catch((err) => {
             request.log.warn({ err, booking: booking.id }, "Eventrr: event payment link refresh failed");
@@ -137,6 +146,7 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
           }
           return { success: true, status, paymentUrl };
         }
+        if (fee === undefined) throw registrationClosed();
         details ??= await readDetails();
         if (status === PaymentStatus.PendingPayment) await eventrr.cancelBooking(booking.id).catch(() => undefined);
         // Free now, switched between solo and team, or cancelled on Eventrr: start over with a fresh row (new idempotency key).

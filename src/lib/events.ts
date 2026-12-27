@@ -31,7 +31,7 @@ export const EVENT_SLUGS: ReadonlySet<string> = new Set([
 
 /** Free for paid alumni and delegate passes (`entryMode: "Solo"`; for youth-parliament, its solo entry). */
 export const SOLO_SLUGS: ReadonlySet<string> = new Set([
-  "multisim-maverick", "cad-modelling", "speed-typing", "solo-saga", "raag-unreleased",
+  "competitive-programming", "multisim-maverick", "cad-modelling", "speed-typing", "solo-saga", "raag-unreleased",
   "ekanki", "poetry", "kavi-sammelan", "youth-parliament", "pencil-sketching", "speed-cubing",
 ]);
 
@@ -48,7 +48,6 @@ const TEAM_LIMIT = 30;
  */
 export const TEAM_SIZES: Readonly<Record<string, { min: number; max: number; solo?: true }>> = {
   hackathon: { min: 2, max: 4 },
-  "competitive-programming": { min: 2, max: 2, solo: true },
   "ampere-assemble": { min: 2, max: 3, solo: true },
   "robo-war": { min: 2, max: 5 },
   "robo-race-dirt-race": { min: 2, max: 5 },
@@ -157,7 +156,10 @@ export async function feesFor(access: FreeAccess): Promise<Record<"fees" | "team
   for (const [key, fee] of Object.entries(await getEventFees())) {
     if (access !== "all" && BIT_ONLY_SLUGS.has(key.replace(/:team$/, ""))) continue;
     if (!key.endsWith(":team")) fees[key] = fee;
-    else if (access !== "all") teamFees[key.slice(0, -":team".length)] = fee;
+    else {
+      const slug = key.slice(0, -":team".length);
+      if (access !== "all" && TEAM_SIZES[slug]) teamFees[slug] = fee;
+    }
   }
   for (const slug of EVENT_SLUGS) {
     if (access === "all" || (access === "solo" && SOLO_SLUGS.has(slug))) fees[slug] = 0;
@@ -173,6 +175,7 @@ export interface EventRow {
   event_slug: string;
   name: string | null;
   phone: string | null;
+  entry: Entry | null;
   status: PaymentStatus;
   amount_paise: number;
   eventrr_booking_id: string | null;
