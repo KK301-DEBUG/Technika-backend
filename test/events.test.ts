@@ -16,6 +16,9 @@ process.env.EVENTRR_EVENT_IDS = JSON.stringify({
   "robo-war": "evt_rw", "solo-saga": "evt_solo", "bgmi-blitz": "evt_paused", "campus-quest": "evt_cq", "escape-room": "evt_removed", "not-an-event": "evt_x",
   "fashion-insta": "evt_fs", "fashion-insta:team": "evt_ft", "youth-parliament": "evt_ys", "youth-parliament:team": "evt_yt",
   "not-an-event:team": "evt_x",
+  hackathon: "evt_VPBHzarxzn41mSoKSf8o",
+  "competitive-programming": "evt_cp",
+  "competitive-programming:team": "evt_cp_team",
 });
 process.env.FRONT_END_BASE_URL = "https://technika.co";
 delete process.env.SENTRY_DSN;
@@ -31,12 +34,15 @@ const users: Record<string, { id: string; email: string; email_confirmed_at?: st
   "tok-pending": { id: "u-pending", email: "pending@example.com" },
   "tok-none": { id: "u-none", email: "none@example.com" },
   "tok-late": { id: "u-late", email: "late@example.com" },
+  "tok-bit-events": { id: "u-bit-events", email: "btech15003.24@bitmesra.ac.in", email_confirmed_at: "2026-12-19T00:00:00Z" },
+  "tok-paid-events": { id: "u-paid-events", email: "paid-events@example.com" },
 };
 const tables: Record<string, Row[]> = {
   event_registrations: [],
   profiles: [
     { id: "u-flag", is_bit: true },
     { id: "u-bit", full_name: " Bittu B ", phone: "+91 98765 43210" },
+    { id: "u-bit-events", full_name: "Bit Lead", phone: "+91 98765 43210" },
   ],
   alumni_registrations: [{ user_id: "u-alum", payment_status: "confirmed" }],
   delegate_registrations: [
@@ -100,6 +106,7 @@ function supabaseFetch(url: URL, init: RequestInit): Response {
 const bookings = new Map<string, Row>();
 const byIdem = new Map<string, string>();
 const prices: Record<string, number> = { evt_rw: 19900, evt_solo: 14900, evt_paused: 14900, evt_cq: 9900, evt_removed: 14900, evt_fs: 19900, evt_ft: 69900, evt_ys: 14900, evt_yt: 49900 };
+Object.assign(prices, { evt_VPBHzarxzn41mSoKSf8o: 49900, evt_cp: 14900, evt_cp_team: 29900 });
 
 function eventrrFetch(url: URL, init: RequestInit): Response {
   const json = (body: unknown, status = 200) =>
@@ -196,7 +203,7 @@ test("registration-status: fees per user (BIT all free, pass solo free, others p
     assert.equal(s.access, null);
     assert.equal(s.eligible, false);
     // Paused on Eventrr = closed; unknown slugs in the config are ignored.
-    assert.deepEqual(s.fees, { "robo-war": 199, "solo-saga": 149, "fashion-insta": 199, "youth-parliament": 149 });
+    assert.deepEqual(s.fees, { "robo-war": 199, "solo-saga": 149, "fashion-insta": 199, "youth-parliament": 149, hackathon: 499, "competitive-programming": 149 });
     assert.deepEqual(s.teamFees, { "fashion-insta": 699, "youth-parliament": 499 });
     assert.deepEqual(s.events, {});
   }
@@ -382,4 +389,61 @@ test("webhook-style apply confirms by booking id and never downgrades", async ()
   assert.equal(row.status, "confirmed");
   await applyEventBooking({ ...bk, status: "cancelled" } as any);
   assert.equal(row.status, "confirmed");
+});
+
+test("Competitive Programming is solo-only and uses solo pricing", async () => {
+  const slug = "competitive-programming";
+  const status = (await call("tok-paid-events", "GET", "/event/registration-status")).json();
+  assert.equal(status.teams[slug], undefined);
+  assert.equal(status.teamFees[slug], undefined);
+  assert.equal(status.fees[slug], 149);
+  assert.equal((await register("tok-bit-events", slug, { entry: "team", ...team() })).statusCode, 400);
+  assert.equal((await register("tok-bit-events", slug, team())).statusCode, 400);
+  assert.equal(rowOf("tok-bit-events", slug), undefined);
+  for (const token of ["tok-bit-events", "tok-alum", "tok-del"]) {
+    assert.equal((await register(token, slug, { entry: "solo" })).json().status, "confirmed");
+    assert.equal(rowOf(token, slug).amount_paise, 0);
+  }
+  assert.equal((await register("tok-paid-events", slug, { ...details, entry: "solo" })).json().status, "pending_payment");
+  assert.equal(rowOf("tok-paid-events", slug).amount_paise, 14900);
+});
+
+test("existing Competitive Programming team bookings can finish without changing the roster", async () => {
+  const slug = "competitive-programming";
+  const token = "tok-flag"; // Free for new entries
+  const booking = {
+    id: "bk_legacy_cp", event_id: "evt_cp_team", status: "pending", amount: 29900,
+    payment_link: { url: "https://pay.test/bk_legacy_cp", status: "created", expires_at: new Date(Date.now() + 7_200_000).toISOString() },
+  };
+  bookings.set(booking.id, booking);
+  const row = {
+    id: "row_legacy_cp", user_id: users[token].id, event_slug: slug, status: "pending_payment",
+    entry: "team", members: [member], eventrr_booking_id: booking.id, amount_paise: booking.amount,
+  };
+  tables.event_registrations.push(row);
+  assert.equal((await register(token, slug, {})).json().paymentUrl, booking.payment_link.url);
+  booking.status = "paid";
+  assert.equal((await register(token, slug, {})).json().status, "confirmed");
+  assert.equal((await register(token, slug, { entry: "solo" })).json().status, "confirmed");
+  assert.equal(rowOf(token, slug), row);
+  assert.equal(row.entry, "team");
+  assert.deepEqual(row.members, [member]);
+});
+
+test("Hackathon enforces 2–4 people and supports paid, resumed, and BIT-free teams", async () => {
+  const slug = "hackathon";
+  assert.deepEqual((await call("tok-paid-events", "GET", "/event/registration-status")).json().teams[slug], { min: 2, max: 4 });
+  for (const size of [1, 5]) {
+    assert.equal((await register("tok-paid-events", slug, { ...details, entry: "team", ...team(size) })).statusCode, 400);
+  }
+  assert.equal((await register("tok-paid-events", slug, { ...details, entry: "solo" })).statusCode, 400);
+  const paid = await register("tok-paid-events", slug, { ...details, entry: "team", ...team(4) });
+  assert.equal(paid.json().status, "pending_payment", paid.body);
+  const paidRow = rowOf("tok-paid-events", slug);
+  assert.equal(bookings.get(paidRow.eventrr_booking_id)?.event_id, "evt_VPBHzarxzn41mSoKSf8o");
+  assert.equal(paidRow.members.length, 3);
+  assert.equal((await register("tok-paid-events", slug, {})).json().paymentUrl, paid.json().paymentUrl);
+  assert.equal((await register("tok-bit-events", slug, { entry: "team", ...team() })).json().status, "confirmed");
+  assert.equal(rowOf("tok-bit-events", slug).amount_paise, 0);
+  assert.equal(rowOf("tok-bit-events", slug).members.length, 1);
 });
