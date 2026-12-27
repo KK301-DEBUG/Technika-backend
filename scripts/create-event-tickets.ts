@@ -36,6 +36,10 @@ const EVENTS: { slug: string; name: string; price: number }[] = [
   { slug: "youth-parliament:team", name: "Youth Parliament (Team)", price: 499 },
   { slug: "fashion-insta", name: "Fashion Insta (Participant)", price: 199 },
   { slug: "fashion-insta:team", name: "Fashion Insta (Team)", price: 699 },
+  { slug: "poetry", name: "Poetry", price: 149 },
+  { slug: "wall-painting", name: "Wall Painting", price: 149 },
+  { slug: "pencil-sketching", name: "Pencil Sketching", price: 149 },
+  { slug: "art-attack", name: "Art Attack", price: 149 },
   // Fun & Arena
   { slug: "speed-cubing", name: "Speed Cubing", price: 149 },
   { slug: "bgmi-blitz", name: "BGMI Blitz", price: 149 },
