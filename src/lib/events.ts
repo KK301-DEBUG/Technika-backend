@@ -25,7 +25,7 @@ export const EVENT_SLUGS: ReadonlySet<string> = new Set([
   "ekanki", "matargasthi", "poetry", "kavi-sammelan",
   "youth-parliament", "fashion-insta", "wall-painting", "pencil-sketching", "art-attack",
   // Fun & Arena
-  "campus-quest", "speed-cubing", "e-gaming", "bgmi-blitz", "legacy-of-valor",
+  "campus-quest", "speed-cubing", "bgmi-blitz", "legacy-of-valor",
   "battle-for-booyah", "creator-war",
 ]);
 
@@ -65,7 +65,6 @@ export const TEAM_SIZES: Readonly<Record<string, { min: number; max: number; sol
   "fashion-insta": { min: 2, max: 14, solo: true },
   "wall-painting": { min: 2, max: TEAM_LIMIT, solo: true }, // size not decided yet
   "art-attack": { min: 2, max: TEAM_LIMIT, solo: true }, // size not decided yet
-  "e-gaming": { min: 2, max: TEAM_LIMIT, solo: true }, // depends on the game
   "bgmi-blitz": { min: 2, max: 4 },
   "legacy-of-valor": { min: 2, max: 5 },
   "battle-for-booyah": { min: 4, max: 4 },

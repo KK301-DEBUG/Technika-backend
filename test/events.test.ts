@@ -186,7 +186,7 @@ test("registration-status: fees per user (BIT all free, pass solo free, others p
     assert.equal(s.eligible, true);
     assert.equal(s.fees["robo-war"], 0);
     assert.equal(s.fees["poetry"], 0);
-    assert.equal(Object.keys(s.fees).length, 34);
+    assert.equal(Object.keys(s.fees).length, 33);
     assert.deepEqual(s.teamFees, {});
   }
   for (const tok of ["tok-alum", "tok-del"]) {

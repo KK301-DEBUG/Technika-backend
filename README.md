@@ -80,6 +80,7 @@ Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVE
 - **Paid alumni or delegate pass:** solo events free (`SOLO_SLUGS`), other events at their fee.
 - **Everyone else:** pays the event's fee through Eventrr.
 - **Campus Quest** (`campus-quest`) is reserved for BIT Patna students. It is hidden from fee listings and registration is rejected for all other users, including paid alumni and delegates.
+- **Competitive Programming** (`competitive-programming`) is a solo event. Its team fee and team registration are unavailable; existing pending team bookings can still be resumed and completed without changing their roster.
 
 Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS`, `SOLO_SLUGS` and `BIT_ONLY_SLUGS` in `src/lib/events.ts` in sync with the frontend's event data). Run migrations `008` and `009` first.
 
