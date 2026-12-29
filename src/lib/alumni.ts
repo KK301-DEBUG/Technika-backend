@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { Booking, BookingStatus } from "./eventrr";
+import { Booking, isClosed } from "./eventrr";
 import { PaymentStatus } from "../constants";
 import { reconcilePending } from "./reconcile";
 
@@ -14,12 +14,12 @@ export interface AlumniRow {
   eventrr_booking_id: string | null;
 }
 
-export const toPaymentStatus = (status: BookingStatus): PaymentStatus =>
-  status === "paid" ? PaymentStatus.Confirmed : status === "cancelled" ? PaymentStatus.Failed : PaymentStatus.PendingPayment;
+export const toPaymentStatus = (booking: Booking): PaymentStatus =>
+  booking.status === "paid" ? PaymentStatus.Confirmed : isClosed(booking) ? PaymentStatus.Failed : PaymentStatus.PendingPayment;
 
 /** Stores an Eventrr booking's state on its alumni registration. Idempotent. */
 export async function applyAlumniBooking(booking: Booking): Promise<PaymentStatus> {
-  const status = toPaymentStatus(booking.status);
+  const status = toPaymentStatus(booking);
   if (status === PaymentStatus.PendingPayment) return status; // nothing changed
   const { error } = await supabase
     .from("alumni_registrations")

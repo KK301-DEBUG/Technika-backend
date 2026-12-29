@@ -21,7 +21,7 @@ Paid through [Eventrr](https://eventrr-api-staging.onrender.com/docs/api/). The 
 - `POST /alumni/refresh`: Send `{"action":"status"}` to check payment with Eventrr, or `{"action":"resume"}` (default) to continue checkout on the existing booking. Returns `{ status, bookingId, ticketId?, paymentUrl? }` (resume reuses a valid link). Rate limit: 10/min per user.
 - `GET /alumni/qr`: Return the QR value of your paid alumni ticket. Rate limit: 30/min per user.
 
-Alumni responses are sent with `Cache-Control: no-store`. Registering again: paid → `confirmed`; unpaid → always the same booking, reusing a valid link (if the link can't be refreshed, a 502 "Payment link unavailable, try again." and the next try reuses it); only a booking cancelled on Eventrr is replaced by a new one. A payable booking is never replaced, so no payment can be orphaned.
+Alumni responses are sent with `Cache-Control: no-store`. Registering again: paid → `confirmed`; unpaid → always the same booking, reusing a valid link (if the link can't be refreshed, a 502 "Payment link unavailable, try again." and the next try reuses it); only a booking cancelled on Eventrr, or `failed` there (link expired unpaid), is replaced by a new one. A payable booking is never replaced, so no payment can be orphaned.
 
 ### Eventrr
 

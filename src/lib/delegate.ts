@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { Booking, BookingStatus, eventrr } from "./eventrr";
+import { Booking, eventrr, isClosed } from "./eventrr";
 import { HttpError } from "./utils";
 
 /**
@@ -39,8 +39,8 @@ export const MAX_GROUP_SIZE = 10;
 
 const UNIQUE_VIOLATION = "23505";
 
-export const toPayStatus = (status: BookingStatus): PayStatus =>
-  status === "paid" ? "confirmed" : status === "cancelled" ? "failed" : "pending";
+export const toPayStatus = (booking: Booking): PayStatus =>
+  booking.status === "paid" ? "confirmed" : isClosed(booking) ? "failed" : "pending";
 
 // ------------------------------------------------------------------ database
 
@@ -80,7 +80,7 @@ export async function check(promise: PromiseLike<{ error: { message: string; cod
 
 /** Stores a solo booking's state. Never downgrades a confirmed pass. */
 export async function applySolo(reg: Registration, booking: Booking): Promise<Registration> {
-  const status = toPayStatus(booking.status);
+  const status = toPayStatus(booking);
   if (status === reg.payment_status) return reg;
   await check(
     supabase
@@ -96,7 +96,7 @@ export async function applySolo(reg: Registration, booking: Booking): Promise<Re
 
 /** Stores a group booking's state; on payment confirms every member. */
 export async function applyGroup(group: Group, booking: Booking): Promise<Group> {
-  const status = toPayStatus(booking.status);
+  const status = toPayStatus(booking);
   if (status === group.payment_status) return group;
   await check(
     supabase
@@ -147,7 +147,7 @@ export async function cancelPending(bookingId: string, onPaid: (booking: Booking
       await onPaid(booking);
       throw new HttpError(409, "This payment has already been received. Please refresh.");
     }
-    if (booking.status !== "cancelled") throw error;
+    if (!isClosed(booking)) throw error;
   }
 }
 

@@ -18,6 +18,7 @@ import {
   Registration,
   syncGroup,
   syncSolo,
+  toPayStatus,
 } from "../lib/delegate";
 import { HttpError, uuid } from "../lib/utils";
 import { FRONT_END_BASE_URL } from "../constants";
@@ -123,7 +124,7 @@ async function createBooking(opts: {
 async function resumable(reference: string | null, status: PayStatus, quantity: number): Promise<{ booking: Booking; url: string } | null> {
   if (status !== "pending" || !reference) return null;
   const booking = await eventrr.syncBooking(reference);
-  if (booking.status !== "pending" || booking.quantity !== quantity) return { booking, url: "" };
+  if (toPayStatus(booking) !== "pending" || booking.quantity !== quantity) return { booking, url: "" };
   const url = await activePaymentUrl(booking).catch(() => "");
   if (!url) throw new HttpError(502, "Payment link unavailable, try again.");
   return { booking, url };
@@ -521,7 +522,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
       return { success: true, status: "confirmed" };
     }
     if (resume?.url) return { success: true, status: "pending", paymentUrl: resume.url };
-    if (resume?.booking.status === "pending") {
+    if (resume && toPayStatus(resume.booking) === "pending") {
       await cancelPending(resume.booking.id, (b) => applyGroup(synced, b));
     }
 

@@ -52,7 +52,7 @@ export const sameItems = (a: MerchItem[], b: MerchItem[]): boolean =>
 
 /** Stores an Eventrr booking's state on its merch order. Idempotent. */
 export async function applyMerchBooking(booking: Booking): Promise<PaymentStatus> {
-  const status = toPaymentStatus(booking.status);
+  const status = toPaymentStatus(booking);
   if (status === PaymentStatus.PendingPayment) return status;
   const { error } = await supabase
     .from("merch_orders")

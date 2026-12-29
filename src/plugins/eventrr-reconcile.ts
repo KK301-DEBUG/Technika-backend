@@ -1,7 +1,7 @@
 import { FastifyPluginAsync } from "fastify";
 import { eventrr } from "../lib/eventrr";
 import { reconcilePendingAlumni } from "../lib/alumni";
-import { reconcilePendingEvents } from "../lib/events";
+import { getEventFees, reconcilePendingEvents } from "../lib/events";
 import { reconcilePendingDelegates } from "../lib/delegate";
 import { reconcilePendingAccommodation } from "../lib/accommodation";
 import { reconcilePendingMerch } from "../lib/merch";
@@ -45,6 +45,7 @@ const reconcile: FastifyPluginAsync = async (fastify): Promise<void> => {
     timer = setInterval(() => void tick(), INTERVAL_MS);
     timer.unref();
     void tick();
+    void getEventFees(); // so the first visitor doesn't wait for them
   });
   fastify.addHook("onClose", async () => clearInterval(timer));
 };

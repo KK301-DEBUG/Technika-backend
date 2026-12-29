@@ -129,7 +129,8 @@ export async function getEventFees(): Promise<Record<string, number>> {
     refreshing ??= Promise.all(due.map(([slug, id]) => refreshFee(slug, id)))
       .then(() => undefined)
       .finally(() => { refreshing = null; });
-    await refreshing;
+    // Known fees are served at once and updated in the background.
+    if (due.some(([slug]) => !feeCache.has(slug))) await refreshing;
   }
   const fees: Record<string, number> = {};
   for (const [slug, { fee }] of feeCache) if (fee !== null) fees[slug] = fee;
@@ -203,7 +204,7 @@ export async function savedContact(user: AuthUser): Promise<{ name?: string; pho
 
 /** Stores an Eventrr booking's state on its event registration. Idempotent. */
 export async function applyEventBooking(booking: Booking): Promise<PaymentStatus> {
-  const status = toPaymentStatus(booking.status);
+  const status = toPaymentStatus(booking);
   if (status === PaymentStatus.PendingPayment) return status; // nothing changed
   const { error } = await supabase
     .from("event_registrations")

@@ -12,6 +12,7 @@ import {
   eventrrEventId,
   feesFor,
   freeAccess,
+  getEventFees,
   getEventRow,
   getRegisteredEvents,
   savedContact,
@@ -53,8 +54,8 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
    */
   fastify.get("/event/registration-status", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
-    const access = await freeAccess(user);
-    const [{ fees, teamFees }, events] = await Promise.all([feesFor(access), getRegisteredEvents(user.id)]);
+    const [access, events] = await Promise.all([freeAccess(user), getRegisteredEvents(user.id), getEventFees()]);
+    const { fees, teamFees } = await feesFor(access);
     return { success: true, eligible: access !== null, access, fees, teamFees, teams: TEAM_SIZES, events };
   });
 

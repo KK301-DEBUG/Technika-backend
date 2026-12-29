@@ -288,6 +288,25 @@ test("cancelled booking starts over; a pending booking is dropped once the event
   assert.equal(rowOf("tok-late", "solo-saga").amount_paise, 0);
 });
 
+test("booking failed on Eventrr (link expired): shown as failed, then a new booking", async () => {
+  await register("tok-alum", "robo-war", { ...details, ...team(4) });
+  const first = rowOf("tok-alum", "robo-war");
+  const booking = bookings.get(first.eventrr_booking_id)!;
+
+  // Failed but the link still works: keep it, never a second payable booking.
+  booking.status = "failed";
+  assert.equal((await register("tok-alum", "robo-war")).json().paymentUrl, booking.payment_link.url);
+
+  booking.payment_link = { ...booking.payment_link, status: "expired", expires_at: new Date(Date.now() - 1000).toISOString() };
+  assert.equal((await call("tok-alum", "GET", "/event/registration-status")).json().events["robo-war"], "failed");
+  const r = await register("tok-alum", "robo-war", { ...details, ...team(4) });
+  assert.equal(r.json().status, "pending_payment", r.body);
+  const second = rowOf("tok-alum", "robo-war");
+  assert.notEqual(second.eventrr_booking_id, first.eventrr_booking_id);
+  assert.equal(r.json().paymentUrl, bookings.get(second.eventrr_booking_id)!.payment_link.url);
+  tables.event_registrations = tables.event_registrations.filter((x) => x !== second);
+});
+
 test("solo and team fees: charged by entry, resumable, switchable while unpaid", async () => {
   const booking = (tok: string, slug: string) => bookings.get(rowOf(tok, slug).eventrr_booking_id)!;
   const solo = await register("tok-none", "fashion-insta", { ...details, entry: "solo" });

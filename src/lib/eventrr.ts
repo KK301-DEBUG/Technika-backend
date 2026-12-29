@@ -13,7 +13,8 @@ const API_URL = (process.env.EVENTRR_API_URL || "https://eventrr-api-staging.onr
 const API_KEY = process.env.EVENTRR_API_KEY || "";
 const WEBHOOK_SECRET = process.env.EVENTRR_WEBHOOK_SECRET || "";
 
-export type BookingStatus = "pending" | "paid" | "cancelled";
+/** "failed" = the payment link expired unpaid (see isClosed). */
+export type BookingStatus = "pending" | "paid" | "cancelled" | "failed";
 
 export interface Booking {
   id: string;
@@ -111,12 +112,21 @@ export const eventrr = {
   cancelBooking: (id: string) => call<Booking>("POST", `/v1/bookings/${encodeURIComponent(id)}/cancel`),
 };
 
-/** A usable payment link for a pending booking, refreshing it if expired. */
+const liveLink = ({ payment_link: link }: Booking): string =>
+  link?.status === "created" && new Date(link.expires_at).getTime() > Date.now() + 60_000 ? link.url : "";
+
+/**
+ * Can't be paid any more: the user needs a new booking. A failed booking whose
+ * link still works stays open, so it is never replaced while payable.
+ */
+export const isClosed = (booking: Booking): boolean =>
+  booking.status === "cancelled" || (booking.status === "failed" && !liveLink(booking));
+
+/** A usable payment link for an unpaid booking, refreshing it if expired. */
 export async function activePaymentUrl(booking: Booking): Promise<string> {
-  if (booking.status !== "pending") return "";
-  if (booking.payment_link?.status === "created" && new Date(booking.payment_link.expires_at).getTime() > Date.now() + 60_000) {
-    return booking.payment_link.url;
-  }
+  if (booking.status === "paid" || isClosed(booking)) return "";
+  const url = liveLink(booking);
+  if (url) return url;
   const refreshed = await eventrr.checkout(booking.id);
   return refreshed.payment_link?.url ?? "";
 }

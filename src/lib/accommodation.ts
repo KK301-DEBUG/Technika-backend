@@ -18,7 +18,7 @@ export interface AccommodationRow {
 
 /** Stores an Eventrr booking's state on its accommodation row. Idempotent. */
 export async function applyAccommodationBooking(booking: Booking): Promise<PaymentStatus> {
-  const status = toPaymentStatus(booking.status);
+  const status = toPaymentStatus(booking);
   if (status === PaymentStatus.PendingPayment) return status;
   const { error } = await supabase
     .from("accommodation_registrations")
