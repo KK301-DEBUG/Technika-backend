@@ -76,14 +76,15 @@ export const TEAM_SIZES: Readonly<Record<string, { min: number; max: number; sol
  * The fee is the Eventrr event's `ticket_price`; pausing it on Eventrr closes
  * paid registration. Unlisted events have no paid registration.
  * Events with a separate team fee also list "<slug>:team"; the plain slug is
- * then the solo (per participant) fee.
+ * then the solo (per participant) fee. "<slug>:stay" is a solo entry with
+ * accommodation in one ticket.
  */
 function parseConfig(raw: string | undefined): Map<string, string> {
   const map = new Map<string, string>();
   if (!raw) return map;
   try {
     for (const [slug, id] of Object.entries(JSON.parse(raw) ?? {})) {
-      if (EVENT_SLUGS.has(slug.replace(/:team$/, "")) && typeof id === "string" && id) map.set(slug, id);
+      if (EVENT_SLUGS.has(slug.replace(/:(team|stay)$/, "")) && typeof id === "string" && id) map.set(slug, id);
     }
   } catch {
     console.error("EVENTRR_EVENT_IDS is not valid JSON; paid event registration is closed.");
@@ -93,9 +94,10 @@ function parseConfig(raw: string | undefined): Map<string, string> {
 
 const PAID = parseConfig(process.env.EVENTRR_EVENT_IDS);
 
-export type Entry = "solo" | "team";
+/** "stay" = solo entry with accommodation. */
+export type Entry = "solo" | "team" | "stay";
 
-const feeKey = (slug: string, entry: Entry) => (entry === "team" ? `${slug}:team` : slug);
+const feeKey = (slug: string, entry: Entry) => (entry === "solo" ? slug : `${slug}:${entry}`);
 
 export const eventrrEventId = (slug: string, entry: Entry = "solo"): string | undefined => PAID.get(feeKey(slug, entry));
 
@@ -149,22 +151,27 @@ export async function freeAccess(user: AuthUser): Promise<FreeAccess> {
 /**
  * What each event costs this user: 0 = free, n = rupees. Unlisted = can't register.
  * `teamFees` only has events with a separate team fee (none for BIT: all free).
+ * `stayFees`: solo entry with accommodation, when `canStay`; never free.
  */
-export async function feesFor(access: FreeAccess): Promise<Record<"fees" | "teamFees", Record<string, number>>> {
+export async function feesFor(
+  access: FreeAccess,
+  canStay: boolean,
+): Promise<Record<"fees" | "teamFees" | "stayFees", Record<string, number>>> {
   const fees: Record<string, number> = {};
   const teamFees: Record<string, number> = {};
+  const stayFees: Record<string, number> = {};
   for (const [key, fee] of Object.entries(await getEventFees())) {
-    if (access !== "all" && BIT_ONLY_SLUGS.has(key.replace(/:team$/, ""))) continue;
-    if (!key.endsWith(":team")) fees[key] = fee;
-    else {
-      const slug = key.slice(0, -":team".length);
-      if (access !== "all" && TEAM_SIZES[slug]) teamFees[slug] = fee;
-    }
+    const [slug, entry] = key.split(":");
+    if (access !== "all" && BIT_ONLY_SLUGS.has(slug)) continue;
+    if (!entry) fees[slug] = fee;
+    else if (entry === "stay") {
+      if (canStay) stayFees[slug] = fee;
+    } else if (access !== "all" && TEAM_SIZES[slug]) teamFees[slug] = fee;
   }
   for (const slug of EVENT_SLUGS) {
     if (access === "all" || (access === "solo" && SOLO_SLUGS.has(slug))) fees[slug] = 0;
   }
-  return { fees, teamFees };
+  return { fees, teamFees, stayFees };
 }
 
 /* ── Registrations ─────────────────────────────────────────────── */

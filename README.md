@@ -75,6 +75,8 @@ Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVE
 - `GET /accommodation/status`: `{ status, details }` (404 = none).
 - `GET /accommodation/qr`: QR of the paid stay ticket.
 
+**Export:** use the `accommodation_export` view (Supabase, Table Editor or `select * from accommodation_export`, then download CSV). It lists every paid stay: normal accommodation tickets and Youth Parliament + Accommodation tickets (`ticket` column).
+
 ### Events
 
 - **BIT Patna students** (verified roll-number email or `profiles.is_bit`): every event free, including Campus Quest, which is only for BIT Patna students.
@@ -83,7 +85,9 @@ Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVE
 - **Campus Quest** (`campus-quest`) is reserved for BIT Patna students. It is hidden from fee listings and registration is rejected for all other users, including paid alumni and delegates.
 - **Competitive Programming** (`competitive-programming`) is a solo event. Its team fee and team registration are unavailable; existing pending team bookings can still be resumed and completed without changing their roster.
 
-Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS`, `SOLO_SLUGS` and `BIT_ONLY_SLUGS` in `src/lib/events.ts` in sync with the frontend's event data). Run migrations `008`, `009` and `010` first.
+Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS`, `SOLO_SLUGS` and `BIT_ONLY_SLUGS` in `src/lib/events.ts` in sync with the frontend's event data). Run migrations `008`, `009`, `010` and `013` first.
+
+Extra keys: `"<slug>:team"` is a separate team fee, `"<slug>:stay"` a solo entry with accommodation in one ticket (Youth Parliament: solo ₹799, with accommodation ₹1,499). The stay ticket follows the accommodation rules (not for BIT Patna students, paid alumni or anyone who already has a paid stay), and its holders can't book accommodation again. Register with `entry: "stay"`; its fee is in `stayFees`.
 
 - `GET /event/registration-status`: `{ success: true, eligible, access: "all" | "solo" | null, fees: { [slug]: rupees }, teamFees: { [slug]: rupees }, teams: { [slug]: { min, max, solo? } }, events: { [slug]: status } }`. `fees` is for this user: 0 = free, unlisted = closed. `teamFees` lists only events with a separate team fee (`"<slug>:team"` in `EVENTRR_EVENT_IDS`). `teams` gives team sizes including the leader; `solo` means the event can also be entered alone. Pending payments are re-checked with Eventrr.
 - `POST /event/:slug/register`: body `{ entry?: "solo" | "team", name?, phone?, college?, members? }`. `members` is for teams only, without the leader: `[{ name, email, phone, college }]`. The leader's missing details come from their profile, and a pending registration may send an empty body to get its payment link again. Returns `{ success: true, status: "confirmed" }` or `{ success: true, status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown or removed slug. When switching entry type or moving from paid to free, a pending booking must be cancelled before the registration is reset; if cancellation fails, the existing registration remains in place.
@@ -129,6 +133,7 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 10. `010_event_teams.sql`: team details for event registrations.
 11. `011_merch_orders.sql`: merchandise orders.
 12. `012_contact_limits.sql`: database validation and rate limits for public contact form submissions.
+13. `013_event_accommodation.sql`: event tickets with accommodation, and the `accommodation_export` view.
 
 ## Technologies Used
 

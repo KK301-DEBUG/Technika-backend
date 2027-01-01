@@ -14,7 +14,7 @@ process.env.EVENTRR_API_URL = "http://eventrr.test";
 process.env.EVENTRR_API_KEY = "ek_test";
 process.env.EVENTRR_EVENT_IDS = JSON.stringify({
   "robo-war": "evt_rw", "solo-saga": "evt_solo", "bgmi-blitz": "evt_paused", "campus-quest": "evt_cq", "escape-room": "evt_removed", "not-an-event": "evt_x",
-  "fashion-insta": "evt_fs", "fashion-insta:team": "evt_ft", "youth-parliament": "evt_ys", "youth-parliament:team": "evt_yt",
+  "fashion-insta": "evt_fs", "fashion-insta:team": "evt_ft", "youth-parliament": "evt_ys", "youth-parliament:team": "evt_yt", "youth-parliament:stay": "evt_yst",
   "not-an-event:team": "evt_x",
   hackathon: "evt_VPBHzarxzn41mSoKSf8o",
   "competitive-programming": "evt_cp",
@@ -40,6 +40,7 @@ const users: Record<string, { id: string; email: string; email_confirmed_at?: st
 };
 const tables: Record<string, Row[]> = {
   event_registrations: [],
+  accommodation_registrations: [{ user_id: "u-unverified-bit", payment_status: "confirmed" }],
   profiles: [
     { id: "u-flag", is_bit: true },
     { id: "u-bit", full_name: " Bittu B ", phone: "+91 98765 43210" },
@@ -106,7 +107,7 @@ function supabaseFetch(url: URL, init: RequestInit): Response {
 /* ── Fake Eventrr ──────────────────────────────────────────────── */
 const bookings = new Map<string, Row>();
 const byIdem = new Map<string, string>();
-const prices: Record<string, number> = { evt_rw: 19900, evt_solo: 14900, evt_paused: 14900, evt_cq: 9900, evt_removed: 14900, evt_fs: 19900, evt_ft: 69900, evt_ys: 14900, evt_yt: 49900 };
+const prices: Record<string, number> = { evt_rw: 19900, evt_solo: 14900, evt_paused: 14900, evt_cq: 9900, evt_removed: 14900, evt_fs: 19900, evt_ft: 69900, evt_ys: 79900, evt_yt: 49900, evt_yst: 149900 };
 Object.assign(prices, { evt_VPBHzarxzn41mSoKSf8o: 49900, evt_cp: 14900, evt_cp_team: 29900 });
 
 function eventrrFetch(url: URL, init: RequestInit): Response {
@@ -204,7 +205,7 @@ test("registration-status: fees per user (BIT all free, pass solo free, others p
     assert.equal(s.access, null);
     assert.equal(s.eligible, false);
     // Paused on Eventrr = closed; unknown slugs in the config are ignored.
-    assert.deepEqual(s.fees, { "robo-war": 199, "solo-saga": 149, "fashion-insta": 199, "youth-parliament": 149, hackathon: 499, "competitive-programming": 149 });
+    assert.deepEqual(s.fees, { "robo-war": 199, "solo-saga": 149, "fashion-insta": 199, "youth-parliament": 799, hackathon: 499, "competitive-programming": 149 });
     assert.deepEqual(s.teamFees, { "fashion-insta": 699, "youth-parliament": 499 });
     assert.deepEqual(s.events, {});
   }
@@ -342,6 +343,38 @@ test("solo and team fees: charged by entry, resumable, switchable while unpaid",
 
   // BIT students stay free.
   assert.equal((await register("tok-bit", "fashion-insta", { entry: "team", ...team() })).json().status, "confirmed");
+});
+
+test("solo + accommodation ticket: own fee, accommodation rules, resumable, blocks a second stay", async () => {
+  const slug = "youth-parliament";
+  const stayFees = async (tok: string) => (await call(tok, "GET", "/event/registration-status")).json().stayFees;
+  assert.deepEqual(await stayFees("tok-none"), { [slug]: 1499 });
+  for (const tok of ["tok-bit", "tok-alum", "tok-unverified-bit"]) { // BIT, alumni, already has a stay
+    assert.deepEqual(await stayFees(tok), {});
+    assert.equal((await register(tok, slug, { ...details, entry: "stay" })).statusCode, 403);
+  }
+  assert.equal((await register("tok-none", "solo-saga", { ...details, entry: "stay" })).statusCode, 400);
+
+  // A delegate's solo entry is free, the ticket with accommodation is not.
+  for (const tok of ["tok-none", "tok-late"]) {
+    const r = await register(tok, slug, { ...details, entry: "stay" });
+    assert.equal(r.json().status, "pending_payment", r.body);
+    const row = rowOf(tok, slug);
+    assert.equal(row.entry, "stay");
+    assert.equal(row.amount_paise, 149900);
+    assert.equal(bookings.get(row.eventrr_booking_id)!.event_id, "evt_yst");
+    assert.equal((await register(tok, slug)).json().paymentUrl, r.json().paymentUrl);
+  }
+
+  assert.equal((await call("tok-none", "GET", "/accommodation/status")).json().blocked, undefined);
+  bookings.get(rowOf("tok-none", slug).eventrr_booking_id)!.status = "paid";
+  assert.equal((await register("tok-none", slug)).json().status, "confirmed");
+  assert.match((await call("tok-none", "GET", "/accommodation/status")).json().blocked, /already includes accommodation/);
+
+  // Switching an unpaid one to solo drops its booking.
+  const old = bookings.get(rowOf("tok-late", slug).eventrr_booking_id)!;
+  assert.equal((await register("tok-late", slug, { ...details, entry: "solo" })).json().status, "confirmed");
+  assert.equal(old.status, "cancelled");
 });
 
 test("team details: stored, sizes enforced, corrected while unpaid", async () => {

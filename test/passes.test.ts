@@ -30,6 +30,7 @@ const tables: Record<string, Row[]> = {
   delegate_registrations: [],
   delegate_groups: [],
   accommodation_registrations: [],
+  event_registrations: [],
   alumni_registrations: [{ id: "al-1", user_id: "u-alum", payment_status: "confirmed" }],
   profiles: [],
 };

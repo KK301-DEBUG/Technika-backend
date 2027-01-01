@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from "fastify";
 import * as z from "zod";
 import { AuthUser, validateAuthToken } from "../lib/auth";
+import { assertAllowed, eventStayBlock } from "../lib/eligibility";
 import { supabase } from "../lib/supabase";
 import { cancelPending } from "../lib/delegate";
 import { activePaymentUrl, eventrr } from "../lib/eventrr";
@@ -47,22 +48,28 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /**
-   * `{ access, fees, teamFees, teams, events }`: access = "all" (BIT) | "solo" (paid pass) | null;
+   * `{ access, fees, teamFees, stayFees, teams, events }`: access = "all" (BIT) | "solo" (paid pass) | null;
    * fees = `{ [slug]: rupees }` for this user, 0 = free, unlisted = closed;
    * teamFees = the same for events with a separate team fee;
+   * stayFees = solo entry with accommodation, only for users who may book it;
    * teams = `{ [slug]: { min, max, solo? } }`, unlisted = solo only;
    * events = `{ [slug]: status }`. `eligible` is kept for older frontends.
    */
   fastify.get("/event/registration-status", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
-    const [access, events] = await Promise.all([freeAccess(user), getRegisteredEvents(user.id), getEventFees()]);
-    const { fees, teamFees } = await feesFor(access);
-    return { success: true, eligible: access !== null, access, fees, teamFees, teams: TEAM_SIZES, events };
+    const [access, events, stayBlocked] = await Promise.all([
+      freeAccess(user),
+      getRegisteredEvents(user.id),
+      eventStayBlock(user),
+      getEventFees(),
+    ]);
+    const { fees, teamFees, stayFees } = await feesFor(access, !stayBlocked);
+    return { success: true, eligible: access !== null, access, fees, teamFees, stayFees, teams: TEAM_SIZES, events };
   });
 
   /**
    * Register for one event. Body: { entry?, name?, phone?, college?, members? }.
-   * entry = "solo" | "team"; members (teams only, without the leader) =
+   * entry = "solo" | "team" | "stay" (solo with accommodation); members (teams only, without the leader) =
    * [{ name, email, phone, college }]. The leader's details default to their
    * profile. A pending registration may send an empty body to get its payment
    * link again.
@@ -82,19 +89,25 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
       const body = request.body as { entry?: unknown; members?: unknown } | null | undefined;
       const requested = body?.entry;
       const size = TEAM_SIZES[slug];
-      const type: Entry = requested === "team" || (requested === undefined && size && !size.solo) ? "team" : "solo";
+      // A started ticket with accommodation is resumed as such.
+      const stay = requested === "stay" || (requested === undefined && row?.entry === "stay");
+      const type: Entry = stay ? "stay" : requested === "team" || (requested === undefined && size && !size.solo) ? "team" : "solo";
       if (type === "team" && !size) throw new HttpError(400, "This is a solo event.");
       if (slug === "competitive-programming" && Array.isArray(body?.members) && body.members.length > 0) {
         throw new HttpError(400, "This is a solo event.");
       }
       if (type === "solo" && size && !size.solo) throw new HttpError(400, "This is a team event. Please refresh the page and add your team.");
+      if (stay) {
+        if (!eventrrEventId(slug, "stay")) throw new HttpError(400, "This event has no ticket with accommodation.");
+        await assertAllowed(eventStayBlock, user);
+      }
       const access = await freeAccess(user);
       if (access !== "all" && BIT_ONLY_SLUGS.has(slug)) throw new HttpError(403, "This event is only for BIT Patna students.");
-      const { fees, teamFees } = await feesFor(access);
+      const { fees, teamFees, stayFees } = await feesFor(access, stay);
       // Which fee applies: most team events have one fee, some a separate team fee.
       // BIT students are free either way.
-      const entry: Entry = type === "team" && access !== "all" && eventrrEventId(slug, "team") ? "team" : "solo";
-      const fee = (entry === "team" ? teamFees : fees)[slug];
+      const entry: Entry = stay ? "stay" : type === "team" && access !== "all" && eventrrEventId(slug, "team") ? "team" : "solo";
+      const fee = { solo: fees, team: teamFees, stay: stayFees }[entry][slug];
       const retiredTeamBooking = !size && row?.entry === "team" && Boolean(row.eventrr_booking_id);
       const registrationClosed = () => new HttpError(403, "Registration for this event is not open for your account yet.");
       if (fee === undefined && !retiredTeamBooking) throw registrationClosed();
@@ -191,7 +204,7 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
           quantity: 1,
           purchaser: { name, email, phone: `+${phone}` },
           reference_id: `event:${row.id}`,
-          metadata: { kind: "event", user_id: user.id, event_slug: slug, ...(entry === "team" && { entry }) },
+          metadata: { kind: "event", user_id: user.id, event_slug: slug, ...(entry !== "solo" && { entry }) },
           ...(FRONT_END_BASE_URL.startsWith("https://") && { callback_url: `${FRONT_END_BASE_URL}/events?registered=${slug}` }),
           link_expires_in_minutes: 120,
         },
@@ -227,7 +240,7 @@ const Phone = z
   .refine((v) => /^\d{8,15}$/.test(v), "Invalid phone number");
 
 const DetailsSchema = z.object({
-  entry: z.enum(["solo", "team"]).optional(),
+  entry: z.enum(["solo", "team", "stay"]).optional(),
   name: Name.optional(),
   phone: Phone.optional(),
   college: College.optional(),
