@@ -40,7 +40,7 @@ Alumni responses are sent with `Cache-Control: no-store`. Registering again: pai
 
 - `POST /delegate/register/self`: Register a delegate pass for yourself (individual).
 - `POST /delegate/register/group`: Register passes for all members in your delegate room (group owner exclusive).
-- `GET /delegate/qr`: QR of your own entry ticket once your pass is paid. In a group room each member gets their own ticket from the room's booking (room order, owner first).
+- `GET /delegate/qr`: QR of your own entry ticket once your pass is paid. In a group room each member gets their own ticket.
 
 #### Request & response reference
 
@@ -59,8 +59,8 @@ Alumni responses are sent with `Cache-Control: no-store`. Registering again: pai
 
 - `status` is `none | pending | confirmed | failed`. Conflicts (already in a room, already registered, room already paid) return **409**.
 - **Who may buy what** (same as 2K25, `src/lib/eligibility.ts`): BIT Patna students (verified roll-number email or `profiles.is_bit`) get no delegate pass, accommodation or alumni pass (their pass is issued offline); paid alumni get no delegate pass or accommodation; paid delegates get no alumni pass. Blocked requests return **403** with the reason, and the `/delegate/status/user`, `/accommodation/status` and `/alumni/status` 404 responses carry it as `blocked` so the site can show it before the form.
-- Fees come from Eventrr: the `ticket_price` of `EVENTRR_DELEGATE_EVENT_ID` (₹699) per person. A solo pass is one ticket; a group room is one booking of N tickets paid by the owner. No discounts. Keep `fees` in the frontend's `src/lib/delegate/config.ts` in sync for display.
-- Rooms hold at most **10** delegates (Eventrr's per-booking limit); joining a full room returns 409.
+- Fees come from Eventrr: the `ticket_price` of `EVENTRR_DELEGATE_EVENT_ID` (₹699) per paid delegate. Solo registration is one ticket at the event price. For a group, the owner pays once for the room: every fifth member is free, so the booking amount is the event price multiplied by `members - floor(members / 5)`. The owner's booking is their ticket; after payment, each covered member receives a complimentary ticket by email. Keep `fees` in the frontend's `src/lib/delegate/config.ts` in sync for display.
+- Rooms hold at most **10** delegates; joining a full room returns 409.
 - Pending payments are re-checked with Eventrr on every status read, by the Eventrr webhook (`metadata.kind = "delegate"`) and by the 2-minute reconcile.
 - Joining or leaving a room with a pending group payment cancels that booking, and the owner pays again for the new roster. Paid rooms are locked, and a booking paid in the meantime is never cancelled. A group payment confirms only the members covered by its ticket quantity; any other unpaid room members are removed and may register again.
 - Delegate room reads are limited to 60 requests per minute per user. Delegate writes are limited to 10 per minute per user.
