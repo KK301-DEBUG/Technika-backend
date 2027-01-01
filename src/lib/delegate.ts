@@ -6,8 +6,8 @@ import { HttpError } from "./utils";
  * Delegate passes, paid through Eventrr (event EVENTRR_DELEGATE_EVENT_ID; its
  * ticket_price is the per-person fee). `payment_reference` holds the Eventrr
  * booking id of the delegate's own ticket. A group room is paid by its owner
- * in one booking (see payableCount); that booking is the owner's ticket, and
- * every other member then gets a complimentary booking mailed to them.
+ * in one booking with a ticket per paid pass (see payableCount), handed out in
+ * room order; each free pass is a complimentary booking of its own.
  * Eventrr is the source of truth: pending bookings are re-checked on status
  * reads, by the webhook and by the background reconcile.
  */
@@ -109,12 +109,12 @@ export async function applySolo(reg: Registration, booking: Booking): Promise<Re
 }
 
 /**
- * The booking holding this member's ticket: the paid one for the owner, else a
- * complimentary one that Eventrr mails to the member. Repeating it returns the
- * same booking (idempotency key), so nobody gets two tickets.
+ * The booking holding the ticket of the member at `index` in room order: the
+ * paid one while it has tickets left, then a complimentary one. Repeating it
+ * returns the same booking (idempotency key), so nobody gets two tickets.
  */
-async function passFor(member: Registration, paid: Booking): Promise<Booking> {
-  if (member.role === "owner" || paid.quantity > 1) return paid; // > 1: made before passes were separate
+async function passFor(member: Registration, index: number, paid: Booking): Promise<Booking> {
+  if (index < paid.quantity) return paid;
   const ref = `pass-${member.user_id}-${paid.id.slice(-12)}`;
   const pass = await eventrr.createBooking(
     paid.event_id,
@@ -149,9 +149,9 @@ export async function applyGroup(group: Group, booking: Booking): Promise<Group>
     const paidFor = (await getRoomMembers(group.room_id)).slice(0, covered);
     await Promise.all(
       paidFor
-        .filter((m) => m.payment_status !== "confirmed") // done in an earlier try
-        .map(async (m) => {
-          const pass = await passFor(m, booking);
+        .map(async (m, index) => {
+          if (m.payment_status === "confirmed") return; // done in an earlier try
+          const pass = await passFor(m, index, booking);
           await check(
             supabase
               .from("delegate_registrations")

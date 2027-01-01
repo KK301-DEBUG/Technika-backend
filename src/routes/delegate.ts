@@ -106,18 +106,10 @@ async function createBooking(opts: {
   // Fresh reference per attempt (Eventrr keeps reference_id unique per event,
   // even after a cancel); the same value is the idempotency key.
   const ref = `delegate-${uuid()}`;
-  // One ticket (the payer's own) for the price of several.
-  let amount: number | undefined;
-  if (opts.payable > 1) {
-    const event = await eventrr.getEvent(DELEGATE_EVENT_ID);
-    if (event.status === "paused") throw new HttpError(403, "Delegate registration is closed right now.");
-    amount = event.ticket_price * opts.payable;
-  }
   let booking = await eventrr.createBooking(
     DELEGATE_EVENT_ID,
     {
-      quantity: 1,
-      ...(amount !== undefined && { amount }),
+      quantity: opts.payable, // Eventrr prices online bookings itself and ignores `amount`
       purchaser: { name: opts.name, email: opts.user.email!, phone: eventrrPhone(opts.phone) },
       reference_id: ref,
       metadata: { kind: "delegate", user_id: opts.user.id, ...opts.metadata },
@@ -126,11 +118,6 @@ async function createBooking(opts: {
     },
     ref,
   );
-  // Never hand out a link that charges less than the passes cost.
-  if (amount !== undefined && !(booking.amount >= amount)) {
-    await eventrr.cancelBooking(booking.id);
-    throw new Error(`Eventrr booking ${booking.id} is for ${booking.amount} paise instead of ${amount}`);
-  }
   if (booking.status === "pending" && !booking.payment_link?.url) booking = await eventrr.checkout(booking.id);
   return booking;
 }
@@ -280,11 +267,12 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
     }
 
     const booking = await eventrr.getBooking(reg.payment_reference);
-    // Older group bookings hold everyone's tickets, in room order.
-    const index =
-      booking.quantity > 1 && reg.room_id
-        ? (await getRoomMembers(reg.room_id)).findIndex((m) => m.user_id === user.id)
-        : 0;
+    // Members sharing the paid booking take its tickets in room order.
+    const index = reg.room_id
+      ? (await getRoomMembers(reg.room_id))
+          .filter((m) => m.payment_reference === reg.payment_reference)
+          .findIndex((m) => m.user_id === user.id)
+      : 0;
     const ticket = index >= 0 ? booking.tickets?.[index] : undefined;
     if (!ticket?.qr) throw new HttpError(502, "Ticket not issued yet. Please try again shortly.");
 
