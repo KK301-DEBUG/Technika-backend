@@ -49,6 +49,7 @@ function matches(row: Row, params: URLSearchParams) {
     const val = rest.join(".");
     if (op === "eq" && String(v) !== val) return false;
     if (op === "neq" && String(v) === val) return false;
+    if (op === "in" && !val.slice(1, -1).split(",").includes(String(v))) return false;
     if (op === "gte" && !(String(v) >= val)) return false;
     if (op === "not" && expr === "not.is.null" && v == null) return false;
   }
@@ -283,6 +284,83 @@ test("group room: one booking of N tickets; roster change replaces it; paid conf
   // Paid rooms are locked.
   assert.equal((await call("tok-f", "POST", "/delegate/join", { ...details("f"), roomId })).statusCode, 409);
   assert.equal((await call("tok-d", "DELETE", "/delegate/leave", { roomId })).statusCode, 409);
+});
+
+/** Runs `during` while the next Eventrr booking is being created. */
+async function whileBooking<T>(during: () => Promise<unknown>, run: () => Promise<T>): Promise<T> {
+  const inner = globalThis.fetch;
+  let done = false;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (!done && /\/v1\/events\/[^/]+\/bookings$/.test(url)) {
+      done = true;
+      await during();
+    }
+    return inner(input, init);
+  }) as typeof fetch;
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = inner;
+  }
+}
+
+const resetRooms = () => {
+  tables.delegate_registrations = [];
+  tables.delegate_groups = [];
+};
+const groupOf = (roomId: string) => tables.delegate_groups.find((g) => g.room_id === roomId)!;
+
+test("joining while the owner starts paying cancels that booking; paying again covers everyone", async () => {
+  resetRooms();
+  const roomId = (await call("tok-a", "POST", "/delegate/create", details("a"))).json().roomId;
+  const r = await whileBooking(
+    async () => assert.equal((await call("tok-b", "POST", "/delegate/join", { ...details("b"), roomId })).statusCode, 200),
+    () => call("tok-a", "POST", "/delegate/register/group", {}),
+  );
+  assert.equal(r.statusCode, 409, r.body);
+  assert.equal(r.json().paymentUrl, undefined);
+  assert.equal([...bookings.values()].at(-1)!.status, "cancelled");
+  assert.equal(groupOf(roomId).payment_status, "none");
+
+  assert.equal((await call("tok-a", "POST", "/delegate/register/group", {})).statusCode, 200);
+  assert.equal(bookings.get(groupOf(roomId).payment_reference)!.quantity, 2);
+});
+
+test("leaving while the owner starts paying cancels that booking too", async () => {
+  resetRooms();
+  const roomId = (await call("tok-a", "POST", "/delegate/create", details("a"))).json().roomId;
+  await call("tok-b", "POST", "/delegate/join", { ...details("b"), roomId });
+  const r = await whileBooking(
+    async () => assert.equal((await call("tok-b", "DELETE", "/delegate/leave", { roomId })).statusCode, 200),
+    () => call("tok-a", "POST", "/delegate/register/group", {}),
+  );
+  assert.equal(r.statusCode, 409, r.body);
+  assert.equal(groupOf(roomId).payment_status, "none");
+});
+
+test("a group payment never confirms more members than it paid for", async () => {
+  resetRooms();
+  const roomId = (await call("tok-a", "POST", "/delegate/create", details("a"))).json().roomId;
+  await call("tok-a", "POST", "/delegate/register/group", {});
+  const id = groupOf(roomId).payment_reference;
+  tables.delegate_registrations.push({
+    user_id: "u-b", kind: "group", room_id: roomId, role: "member", name: "B", email: "b@example.com",
+    phone: "9876543210", college: "X", payment_status: "none", created_at: now(),
+  });
+  pay(id);
+  const { applyDelegateBooking } = await import("../src/lib/delegate");
+  assert.equal(await applyDelegateBooking(bookings.get(id) as any), "confirmed");
+  assert.equal(regOf("tok-a")!.payment_status, "confirmed");
+  assert.equal(regOf("tok-a")!.amount_paise, 69900);
+  assert.equal(regOf("tok-b"), undefined); // free to register again
+});
+
+test("delegate routes are rate limited per user", async () => {
+  const codes = [];
+  for (let i = 0; i < 11; i++) codes.push((await call("tok-m", "POST", "/delegate/join", {})).statusCode);
+  assert.deepEqual(codes, [...Array(10).fill(400), 429]);
+  assert.equal((await call("tok-l", "POST", "/delegate/join", {})).statusCode, 400);
 });
 
 test("a paid booking is never cancelled by a roster change", async () => {

@@ -62,7 +62,8 @@ Alumni responses are sent with `Cache-Control: no-store`. Registering again: pai
 - Fees come from Eventrr: the `ticket_price` of `EVENTRR_DELEGATE_EVENT_ID` (₹699) per person. A solo pass is one ticket; a group room is one booking of N tickets paid by the owner. No discounts. Keep `fees` in the frontend's `src/lib/delegate/config.ts` in sync for display.
 - Rooms hold at most **10** delegates (Eventrr's per-booking limit); joining a full room returns 409.
 - Pending payments are re-checked with Eventrr on every status read, by the Eventrr webhook (`metadata.kind = "delegate"`) and by the 2-minute reconcile.
-- Joining or leaving a room with a pending group payment cancels that booking, and the owner pays again for the new roster. Paid rooms are locked, and a booking paid in the meantime is never cancelled.
+- Joining or leaving a room with a pending group payment cancels that booking, and the owner pays again for the new roster. Paid rooms are locked, and a booking paid in the meantime is never cancelled. A group payment confirms only the members covered by its ticket quantity; any other unpaid room members are removed and may register again.
+- Delegate room reads are limited to 60 requests per minute per user. Delegate writes are limited to 10 per minute per user.
 - `callbackUrl` is only honoured on `FRONT_END_BASE_URL`; otherwise the gateway returns to the matching portal page.
 
 ### Accommodation
@@ -85,7 +86,7 @@ Same as Technika 2K25: ₹1,499, 3 nights with meals, paid through Eventrr (`EVE
 Fees come from `EVENTRR_EVENT_IDS` (`{"<slug>":"<Eventrr event id>"}`); the fee is that Eventrr event's `ticket_price`, and pausing it closes paid registration. An event with no fee set can only be joined by those who get it free. Events are identified by their slug (`slug` in the frontend's `src/lib/events-data.ts`; keep `EVENT_SLUGS`, `SOLO_SLUGS` and `BIT_ONLY_SLUGS` in `src/lib/events.ts` in sync with the frontend's event data). Run migrations `008`, `009` and `010` first.
 
 - `GET /event/registration-status`: `{ success: true, eligible, access: "all" | "solo" | null, fees: { [slug]: rupees }, teamFees: { [slug]: rupees }, teams: { [slug]: { min, max, solo? } }, events: { [slug]: status } }`. `fees` is for this user: 0 = free, unlisted = closed. `teamFees` lists only events with a separate team fee (`"<slug>:team"` in `EVENTRR_EVENT_IDS`). `teams` gives team sizes including the leader; `solo` means the event can also be entered alone. Pending payments are re-checked with Eventrr.
-- `POST /event/:slug/register`: body `{ entry?: "solo" | "team", name?, phone?, college?, members? }`. `members` is for teams only, without the leader: `[{ name, email, phone, college }]`. The leader's missing details come from their profile, and a pending registration may send an empty body to get its payment link again. Returns `{ success: true, status: "confirmed" }` or `{ success: true, status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown or removed slug.
+- `POST /event/:slug/register`: body `{ entry?: "solo" | "team", name?, phone?, college?, members? }`. `members` is for teams only, without the leader: `[{ name, email, phone, college }]`. The leader's missing details come from their profile, and a pending registration may send an empty body to get its payment link again. Returns `{ success: true, status: "confirmed" }` or `{ success: true, status: "pending_payment", paymentUrl }`; retries reuse the same booking. 403 if closed for you, 404 for an unknown or removed slug. When switching entry type or moving from paid to free, a pending booking must be cancelled before the registration is reset; if cancellation fails, the existing registration remains in place.
 - `GET /event/registered`: `{ success: true, events: { [slug]: status } }` (dashboard, common room).
 
 ### Merchandise
@@ -95,6 +96,12 @@ The Technika Zipper, paid through Eventrr. The price per piece is the `ticket_pr
 - `POST /merch/order`: body `{ name, phone, college, item: { type: "jacket", size, quantity } }`, or `items: [...]` for several sizes (`items` wins if both are sent). Sizes: S, M, L, XL, XXL, 3XL. Returns `{ success, orderId, status, paymentUrl }`. Repeating an unpaid order with the same pieces resumes it. 503 while `EVENTRR_MERCH_EVENT_ID` is unset. Rate limit: 10/min per user.
 - `GET /merch/orders`: `{ success, orders: [{ id, paymentStatus, paymentUrl, amount, item, items }] }`, newest first. `item` sums up the order, `items` lists each size. The 5 newest unpaid orders are re-checked with Eventrr.
 - `GET /merch/order/:id`: one of your orders, re-checked with Eventrr while unpaid. Returns the same fields plus `orderId` and `status`.
+
+### Contact form database limits
+
+Apply `supabase/migrations/012_contact_limits.sql` after migration `003_contact_submissions.sql`. It adds a trigger that validates and normalizes public contact submissions, sets `status` and `created_at` in the database, and enforces rate limits for inserts made with the Supabase `anon` or `authenticated` roles.
+
+The trigger limits each client IP to 10 submissions per hour and all clients together to 100 per hour. It trims names and messages, lowercases emails, checks field lengths and formats and category values, and prefixes messages that begin with `=`, `+`, `@` or `-` so they are treated as text when copied to a spreadsheet. Existing rows are not changed. Browser roles can insert only `name`, `email`, `category`, `message` and `created_at`; they cannot read the rate-limit table. The dashboard and service role are not subject to these trigger limits.
 
 ## Security notes
 
@@ -121,6 +128,7 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 9. `009_event_fees.sql`: payment columns for paid event registrations.
 10. `010_event_teams.sql`: team details for event registrations.
 11. `011_merch_orders.sql`: merchandise orders.
+12. `012_contact_limits.sql`: database validation and rate limits for public contact form submissions.
 
 ## Technologies Used
 
@@ -145,7 +153,7 @@ Run the SQL files in `supabase/migrations/` in order on your Supabase project:
 | Variable | Description | Required |
 | --- | --- | --- |
 | `PORT` | Server port | No (default: 3000) |
-| `NODE_ENV` | `development` / `production`  | No |
+| `NODE_ENV` | `development` / `production` | No |
 | `BASE_URL` | Public URL of this server (used for webhooks) | Yes in production |
 | `FRONT_END_BASE_URL` | Frontend URL (payment return pages) | Yes in production |
 | `SUPABASE_URL` | Supabase project URL | Yes |
@@ -172,7 +180,7 @@ In the frontend's Vercel project, set `NEXT_PUBLIC_API_URL=<this server's BASE_U
 
 ## Project Structure
 
-```
+```text
 src/
 ├── server.ts       # Entry point
 ├── app.ts          # Fastify app configuration

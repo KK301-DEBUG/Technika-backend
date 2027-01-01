@@ -33,6 +33,7 @@ const users: Record<string, { id: string; email: string; email_confirmed_at?: st
   "tok-del": { id: "u-del", email: "del@example.com" },
   "tok-pending": { id: "u-pending", email: "pending@example.com" },
   "tok-none": { id: "u-none", email: "none@example.com" },
+  "tok-switch": { id: "u-switch", email: "switch@example.com" },
   "tok-late": { id: "u-late", email: "late@example.com" },
   "tok-bit-events": { id: "u-bit-events", email: "btech15003.24@bitmesra.ac.in", email_confirmed_at: "2026-12-19T00:00:00Z" },
   "tok-paid-events": { id: "u-paid-events", email: "paid-events@example.com" },
@@ -465,4 +466,26 @@ test("Hackathon enforces 2–4 people and supports paid, resumed, and BIT-free t
   assert.equal((await register("tok-bit-events", slug, { entry: "team", ...team() })).json().status, "confirmed");
   assert.equal(rowOf("tok-bit-events", slug).amount_paise, 0);
   assert.equal(rowOf("tok-bit-events", slug).members.length, 1);
+});
+
+test("switching entry keeps the old booking when it can't be cancelled, so its payment still counts", async () => {
+  const solo = await register("tok-switch", "fashion-insta", { entry: "solo", ...details });
+  const old = solo.json().paymentUrl.split("/").pop();
+  const inner = globalThis.fetch;
+  const switchToTeam = () => register("tok-switch", "fashion-insta", { entry: "team", ...details, ...team() });
+  let paidMeanwhile = false;
+  globalThis.fetch = (async (input: any, init?: RequestInit) => {
+    if (!String(input instanceof Request ? input.url : input).endsWith("/cancel")) return inner(input, init);
+    if (paidMeanwhile) bookings.get(old)!.status = "paid";
+    return new Response("{}", { status: 503 });
+  }) as typeof fetch;
+  try {
+    assert.equal((await switchToTeam()).statusCode, 502);
+    assert.equal(rowOf("tok-switch", "fashion-insta")!.eventrr_booking_id, old);
+    paidMeanwhile = true;
+    assert.equal((await switchToTeam()).statusCode, 409);
+  } finally {
+    globalThis.fetch = inner;
+  }
+  assert.equal(rowOf("tok-switch", "fashion-insta")!.status, "confirmed");
 });
