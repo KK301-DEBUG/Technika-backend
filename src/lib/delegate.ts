@@ -94,10 +94,33 @@ export async function applySolo(reg: Registration, booking: Booking): Promise<Re
   return { ...reg, payment_status: status };
 }
 
-/** Stores a group booking's state; on payment confirms every member. */
+/**
+ * Stores a group booking's state. On payment, confirms only as many members as
+ * were paid for, in room order (owner first, same order as their tickets).
+ * Anyone beyond that slipped in while the booking was being made: they are
+ * taken out of the room so they can register again.
+ */
 export async function applyGroup(group: Group, booking: Booking): Promise<Group> {
   const status = toPayStatus(booking);
   if (status === group.payment_status) return group;
+
+  // Members first: if this fails, the room stays pending and is retried.
+  if (status === "confirmed") {
+    const paidFor = (await getRoomMembers(group.room_id)).slice(0, booking.quantity).map((m) => m.user_id);
+    await check(
+      supabase
+        .from("delegate_registrations")
+        .update({
+          payment_status: "confirmed",
+          payment_reference: booking.id,
+          amount_paise: Math.round((group.amount_paise ?? booking.amount) / booking.quantity),
+        })
+        .eq("room_id", group.room_id)
+        .in("user_id", paidFor),
+      "Failed to confirm room members",
+    );
+  }
+
   await check(
     supabase
       .from("delegate_groups")
@@ -109,14 +132,9 @@ export async function applyGroup(group: Group, booking: Booking): Promise<Group>
   );
 
   if (status === "confirmed") {
-    const members = await getRoomMembers(group.room_id);
-    const perHead = members.length ? Math.round((group.amount_paise ?? booking.amount) / members.length) : null;
     await check(
-      supabase
-        .from("delegate_registrations")
-        .update({ payment_status: "confirmed", payment_reference: booking.id, amount_paise: perHead })
-        .eq("room_id", group.room_id),
-      "Failed to confirm room members",
+      supabase.from("delegate_registrations").delete().eq("room_id", group.room_id).neq("payment_status", "confirmed"),
+      "Failed to release unpaid room members",
     );
   }
   return { ...group, payment_status: status };

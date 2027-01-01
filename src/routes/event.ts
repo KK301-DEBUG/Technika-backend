@@ -2,6 +2,7 @@ import { FastifyPluginAsync } from "fastify";
 import * as z from "zod";
 import { AuthUser, validateAuthToken } from "../lib/auth";
 import { supabase } from "../lib/supabase";
+import { cancelPending } from "../lib/delegate";
 import { activePaymentUrl, eventrr } from "../lib/eventrr";
 import {
   applyEventBooking,
@@ -149,7 +150,9 @@ const event: FastifyPluginAsync = async (fastify): Promise<void> => {
         }
         if (fee === undefined) throw registrationClosed();
         details ??= await readDetails();
-        if (status === PaymentStatus.PendingPayment) await eventrr.cancelBooking(booking.id).catch(() => undefined);
+        // Must really be cancelled: while its link works, the user could still pay it,
+        // and that payment would belong to no registration.
+        if (status === PaymentStatus.PendingPayment) await cancelPending(booking.id, applyEventBooking);
         // Free now, switched between solo and team, or cancelled on Eventrr: start over with a fresh row (new idempotency key).
         const { error } = await supabase.from("event_registrations").delete().eq("id", row.id);
         if (error) throw new Error(`Failed to reset registration: ${error.message}`);

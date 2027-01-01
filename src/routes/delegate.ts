@@ -36,6 +36,10 @@ import { FRONT_END_BASE_URL } from "../constants";
 const DELEGATE_EVENT_ID = process.env.EVENTRR_DELEGATE_EVENT_ID || "";
 const ROOM_ID = /^[A-Za-z0-9]{15}$/;
 
+/** Per user and route; most of these call Eventrr. */
+const READ_LIMIT = { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } };
+const WRITE_LIMIT = { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } };
+
 // ---------------------------------------------------------------- validation
 
 const cleanText = (max: number) =>
@@ -146,10 +150,26 @@ async function unlockGroup(group: Group): Promise<void> {
         .from("delegate_groups")
         .update({ payment_status: "none", payment_reference: null, amount_paise: null })
         .eq("room_id", group.room_id)
+        .eq("payment_reference", synced.payment_reference) // never a newer booking
         .neq("payment_status", "confirmed"),
       "Failed to reset room payment",
     );
   }
+}
+
+/**
+ * Cancels the room's pending booking if it no longer matches the roster.
+ * Joining, leaving and paying each save their own change first and then call
+ * this, so when they overlap at least one of them sees the other's change.
+ * Returns true when a booking was cancelled; throws 409 when already paid.
+ */
+async function dropStaleBooking(roomId: string): Promise<boolean> {
+  const group = await getGroup(roomId);
+  if (group?.payment_status !== "pending" || !group.payment_reference) return false;
+  const [booking, members] = await Promise.all([eventrr.getBooking(group.payment_reference), getRoomMembers(roomId)]);
+  if (booking.quantity === members.length) return false;
+  await unlockGroup(group);
+  return true;
 }
 
 // ---------------------------------------------------------------- eligibility
@@ -203,7 +223,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /** The user's delegate state. 404 = no record and in no room. */
-  fastify.get("/delegate/status/user", async function (request, reply) {
+  fastify.get("/delegate/status/user", READ_LIMIT, async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
     let reg = await getRegistration(user.id);
 
@@ -261,7 +281,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /** Room details for its owner and members. 404 = deleted. */
-  fastify.get<{ Params: { roomId: string } }>("/delegate/status/room/:roomId", async function (request, reply) {
+  fastify.get<{ Params: { roomId: string } }>("/delegate/status/room/:roomId", READ_LIMIT, async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
     const { roomId } = request.params;
 
@@ -290,7 +310,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /** Solo pass: returns a payment link, or `{ status: "confirmed" }`. */
-  fastify.post("/delegate/register/self", async function (request) {
+  fastify.post("/delegate/register/self", WRITE_LIMIT, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
     const body = parse(SelfBody, request.body);
     await assertEligible(user);
@@ -356,7 +376,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /** Create a group room; the creator becomes its owner. */
-  fastify.post("/delegate/create", async function (request) {
+  fastify.post("/delegate/create", WRITE_LIMIT, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
     const body = parse(Details, request.body);
     await assertEligible(user);
@@ -397,7 +417,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /** Join a room by its 15-character code. */
-  fastify.post("/delegate/join", async function (request) {
+  fastify.post("/delegate/join", WRITE_LIMIT, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
     const body = parse(JoinBody, request.body);
     await assertEligible(user);
@@ -436,11 +456,28 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
       "Failed to join room",
     );
 
+    // The owner may have started or finished paying while we were joining.
+    try {
+      await dropStaleBooking(body.roomId);
+      const joined = await getRegistration(user.id);
+      if (!joined || (joined.payment_status !== "confirmed" && (await getGroup(body.roomId))?.payment_status === "confirmed")) {
+        throw new HttpError(409, "This room has already been paid for and can't take new members.");
+      }
+    } catch (error) {
+      await supabase
+        .from("delegate_registrations")
+        .delete()
+        .eq("user_id", user.id)
+        .eq("room_id", body.roomId)
+        .neq("payment_status", "confirmed");
+      throw error;
+    }
+
     return { success: true, roomId: body.roomId };
   });
 
   /** Members leave before payment. Owners must delete the room instead. */
-  fastify.delete("/delegate/leave", async function (request) {
+  fastify.delete("/delegate/leave", WRITE_LIMIT, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
     const reg = await getRegistration(user.id);
 
@@ -462,11 +499,15 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
         .neq("payment_status", "confirmed"),
       "Failed to leave room",
     );
+    // Left while the owner was starting to pay. They have left either way.
+    await dropStaleBooking(reg.room_id).catch((err) => {
+      request.log.warn({ err, room: reg.room_id }, "Delegate: booking check after leaving failed");
+    });
     return { success: true, message: "Left the delegate room" };
   });
 
   /** Owner deletes the room; members are removed with it (FK cascade). */
-  fastify.delete("/delegate/delete", async function (request) {
+  fastify.delete("/delegate/delete", WRITE_LIMIT, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
     const reg = await getRegistration(user.id);
 
@@ -494,7 +535,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /** Owner pays for everyone in the room. */
-  fastify.post("/delegate/register/group", async function (request) {
+  fastify.post("/delegate/register/group", WRITE_LIMIT, async function (request) {
     const user = request.getDecorator<AuthUser>("user");
     const body = parse(GroupPayBody, request.body);
     await assertEligible(user);
@@ -547,6 +588,11 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
     } catch (error) {
       await eventrr.cancelBooking(booking.id).catch(() => undefined);
       throw error;
+    }
+
+    // Someone joined or left while the booking was being made.
+    if (await dropStaleBooking(group.room_id)) {
+      throw new HttpError(409, "Your room's members just changed. Please check the list and pay again.");
     }
 
     if (!booking.payment_link?.url) throw new HttpError(502, "Could not create a payment link. Please try again.");
