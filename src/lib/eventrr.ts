@@ -42,8 +42,6 @@ export interface EventrrEvent {
 export interface CreateBookingInput {
   /** "complimentary" bookings issue their ticket at once, without a payment. */
   booking_type?: "online" | "complimentary";
-  /** Total in paise, when it isn't ticket_price × quantity. */
-  amount?: number;
   /** Mail the ticket to the purchaser. */
   send_email?: boolean;
   quantity?: number;
