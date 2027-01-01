@@ -5,7 +5,9 @@ import { HttpError } from "./utils";
 /**
  * Delegate passes, paid through Eventrr (event EVENTRR_DELEGATE_EVENT_ID; its
  * ticket_price is the per-person fee). `payment_reference` holds the Eventrr
- * booking id. A group room is one booking with quantity = room size.
+ * booking id of the delegate's own ticket. A group room is paid by its owner
+ * in one booking (see payableCount); that booking is the owner's ticket, and
+ * every other member then gets a complimentary booking mailed to them.
  * Eventrr is the source of truth: pending bookings are re-checked on status
  * reads, by the webhook and by the background reconcile.
  */
@@ -36,6 +38,18 @@ export interface Group {
 
 /** Eventrr takes at most 10 tickets per booking. */
 export const MAX_GROUP_SIZE = 10;
+
+/** "4 + 1": every 5th delegate of a room is free. */
+export const payableCount = (members: number): number => members - Math.floor(members / 5);
+
+/** How many delegates a booking pays for. */
+export const coveredBy = (booking: Booking): number => Number(booking.metadata?.members) || booking.quantity;
+
+/** Eventrr wants ^\+?[0-9]{8,15}$; 10-digit numbers get +91. */
+export const eventrrPhone = (phone: string): string => {
+  const digits = phone.replace(/\D/g, "");
+  return `+${digits.length === 10 ? `91${digits}` : digits}`;
+};
 
 const UNIQUE_VIOLATION = "23505";
 
@@ -95,8 +109,32 @@ export async function applySolo(reg: Registration, booking: Booking): Promise<Re
 }
 
 /**
- * Stores a group booking's state. On payment, confirms only as many members as
- * were paid for, in room order (owner first, same order as their tickets).
+ * The booking holding this member's ticket: the paid one for the owner, else a
+ * complimentary one that Eventrr mails to the member. Repeating it returns the
+ * same booking (idempotency key), so nobody gets two tickets.
+ */
+async function passFor(member: Registration, paid: Booking): Promise<Booking> {
+  if (member.role === "owner" || paid.quantity > 1) return paid; // > 1: made before passes were separate
+  const ref = `pass-${member.user_id}-${paid.id.slice(-12)}`;
+  const pass = await eventrr.createBooking(
+    paid.event_id,
+    {
+      booking_type: "complimentary",
+      send_email: true,
+      quantity: 1,
+      purchaser: { name: member.name, email: member.email, phone: eventrrPhone(member.phone) },
+      reference_id: ref,
+      metadata: { kind: "delegate_pass", user_id: member.user_id, paid_booking: paid.id },
+    },
+    ref,
+  );
+  if (pass.status !== "paid") throw new Error(`Delegate pass ${pass.id} was not issued (${pass.status})`);
+  return pass;
+}
+
+/**
+ * Stores a group booking's state. On payment, issues a pass to as many members
+ * as were paid for, in room order (owner first).
  * Anyone beyond that slipped in while the booking was being made: they are
  * taken out of the room so they can register again.
  */
@@ -106,18 +144,23 @@ export async function applyGroup(group: Group, booking: Booking): Promise<Group>
 
   // Members first: if this fails, the room stays pending and is retried.
   if (status === "confirmed") {
-    const paidFor = (await getRoomMembers(group.room_id)).slice(0, booking.quantity).map((m) => m.user_id);
-    await check(
-      supabase
-        .from("delegate_registrations")
-        .update({
-          payment_status: "confirmed",
-          payment_reference: booking.id,
-          amount_paise: Math.round((group.amount_paise ?? booking.amount) / booking.quantity),
-        })
-        .eq("room_id", group.room_id)
-        .in("user_id", paidFor),
-      "Failed to confirm room members",
+    const covered = coveredBy(booking);
+    const perHead = Math.round((group.amount_paise ?? booking.amount) / covered);
+    const paidFor = (await getRoomMembers(group.room_id)).slice(0, covered);
+    await Promise.all(
+      paidFor
+        .filter((m) => m.payment_status !== "confirmed") // done in an earlier try
+        .map(async (m) => {
+          const pass = await passFor(m, booking);
+          await check(
+            supabase
+              .from("delegate_registrations")
+              .update({ payment_status: "confirmed", payment_reference: pass.id, amount_paise: perHead })
+              .eq("user_id", m.user_id)
+              .eq("room_id", group.room_id),
+            "Failed to confirm room member",
+          );
+        }),
     );
   }
 

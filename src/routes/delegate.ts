@@ -9,11 +9,14 @@ import {
   applySolo,
   cancelPending,
   check,
+  coveredBy,
+  eventrrPhone,
   getGroup,
   getRegistration,
   getRoomMembers,
   Group,
   MAX_GROUP_SIZE,
+  payableCount,
   PayStatus,
   Registration,
   syncGroup,
@@ -30,7 +33,7 @@ import { FRONT_END_BASE_URL } from "../constants";
  * Storage:  supabase/migrations/004_delegate_portal.sql
  *           (delegate_groups, delegate_registrations; service-role writes only).
  * Payments: Eventrr (lib/delegate.ts). The fee is the ticket_price of
- *           EVENTRR_DELEGATE_EVENT_ID; a group pays one booking of N tickets.
+ *           EVENTRR_DELEGATE_EVENT_ID; a group pays once, every 5th member free.
  */
 
 const DELEGATE_EVENT_ID = process.env.EVENTRR_DELEGATE_EVENT_ID || "";
@@ -90,14 +93,9 @@ function returnUrl(callbackUrl: string | undefined, fallbackPath: string): strin
   return url.startsWith("https://") ? url : undefined;
 }
 
-/** Eventrr wants ^\+?[0-9]{8,15}$; 10-digit numbers get +91. */
-const eventrrPhone = (phone: string) => {
-  const digits = phone.replace(/\D/g, "");
-  return `+${digits.length === 10 ? `91${digits}` : digits}`;
-};
-
 async function createBooking(opts: {
-  quantity: number;
+  /** Passes to pay for. */
+  payable: number;
   user: AuthUser;
   name: string;
   phone: string;
@@ -108,10 +106,18 @@ async function createBooking(opts: {
   // Fresh reference per attempt (Eventrr keeps reference_id unique per event,
   // even after a cancel); the same value is the idempotency key.
   const ref = `delegate-${uuid()}`;
+  // One ticket (the payer's own) for the price of several.
+  let amount: number | undefined;
+  if (opts.payable > 1) {
+    const event = await eventrr.getEvent(DELEGATE_EVENT_ID);
+    if (event.status === "paused") throw new HttpError(403, "Delegate registration is closed right now.");
+    amount = event.ticket_price * opts.payable;
+  }
   let booking = await eventrr.createBooking(
     DELEGATE_EVENT_ID,
     {
-      quantity: opts.quantity,
+      quantity: 1,
+      ...(amount !== undefined && { amount }),
       purchaser: { name: opts.name, email: opts.user.email!, phone: eventrrPhone(opts.phone) },
       reference_id: ref,
       metadata: { kind: "delegate", user_id: opts.user.id, ...opts.metadata },
@@ -120,15 +126,20 @@ async function createBooking(opts: {
     },
     ref,
   );
+  // Never hand out a link that charges less than the passes cost.
+  if (amount !== undefined && !(booking.amount >= amount)) {
+    await eventrr.cancelBooking(booking.id);
+    throw new Error(`Eventrr booking ${booking.id} is for ${booking.amount} paise instead of ${amount}`);
+  }
   if (booking.status === "pending" && !booking.payment_link?.url) booking = await eventrr.checkout(booking.id);
   return booking;
 }
 
-/** A pending booking still matching `quantity`: its (refreshed) link, else "". */
-async function resumable(reference: string | null, status: PayStatus, quantity: number): Promise<{ booking: Booking; url: string } | null> {
+/** A pending booking that still covers `members` delegates: its (refreshed) link, else "". */
+async function resumable(reference: string | null, status: PayStatus, members: number): Promise<{ booking: Booking; url: string } | null> {
   if (status !== "pending" || !reference) return null;
   const booking = await eventrr.syncBooking(reference);
-  if (toPayStatus(booking) !== "pending" || booking.quantity !== quantity) return { booking, url: "" };
+  if (toPayStatus(booking) !== "pending" || coveredBy(booking) !== members) return { booking, url: "" };
   const url = await activePaymentUrl(booking).catch(() => "");
   if (!url) throw new HttpError(502, "Payment link unavailable, try again.");
   return { booking, url };
@@ -167,7 +178,7 @@ async function dropStaleBooking(roomId: string): Promise<boolean> {
   const group = await getGroup(roomId);
   if (group?.payment_status !== "pending" || !group.payment_reference) return false;
   const [booking, members] = await Promise.all([eventrr.getBooking(group.payment_reference), getRoomMembers(roomId)]);
-  if (booking.quantity === members.length) return false;
+  if (coveredBy(booking) === members.length) return false;
   await unlockGroup(group);
   return true;
 }
@@ -258,8 +269,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
   });
 
   /**
-   * QR of the signed-in delegate's own ticket. A group booking holds one
-   * ticket per member, handed out in room order (owner first).
+   * QR of the signed-in delegate's own ticket.
    */
   fastify.get("/delegate/qr", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async function (request, reply) {
     const user = request.getDecorator<AuthUser>("user");
@@ -269,11 +279,12 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
       return { error: true, message: "Payment not confirmed", status: reg?.payment_status ?? "none" };
     }
 
-    let index = 0;
-    if (reg.kind === "group" && reg.room_id) {
-      index = (await getRoomMembers(reg.room_id)).findIndex((m) => m.user_id === user.id);
-    }
     const booking = await eventrr.getBooking(reg.payment_reference);
+    // Older group bookings hold everyone's tickets, in room order.
+    const index =
+      booking.quantity > 1 && reg.room_id
+        ? (await getRoomMembers(reg.room_id)).findIndex((m) => m.user_id === user.id)
+        : 0;
     const ticket = index >= 0 ? booking.tickets?.[index] : undefined;
     if (!ticket?.qr) throw new HttpError(502, "Ticket not issued yet. Please try again shortly.");
 
@@ -341,7 +352,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
     }
 
     const booking = await createBooking({
-      quantity: 1,
+      payable: 1,
       user,
       name: body.name,
       phone: body.phone,
@@ -568,7 +579,7 @@ const delegate: FastifyPluginAsync = async (fastify): Promise<void> => {
     }
 
     const booking = await createBooking({
-      quantity: members.length,
+      payable: payableCount(members.length),
       user,
       name: reg.name,
       phone: reg.phone,

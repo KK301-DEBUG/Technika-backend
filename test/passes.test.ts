@@ -123,24 +123,32 @@ function supabaseFetch(url: URL, init: RequestInit): Response {
 /* ── Fake Eventrr ──────────────────────────────────────────────── */
 const bookings = new Map<string, Row>();
 const byIdem = new Map<string, string>();
+/** Failures to simulate. */
+const failPassesFor = new Set<string>();
+let ignoreAmount = false;
 const prices: Record<string, number> = { evt_delegate: 69900, evt_stay: 149900, evt_alumni: 149900 };
 
 function eventrrFetch(url: URL, init: RequestInit): Response {
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   const method = init.method ?? "GET";
-  let m = /^\/v1\/events\/([^/]+)\/bookings$/.exec(url.pathname);
+  let m = /^\/v1\/events\/([^/]+)$/.exec(url.pathname);
+  if (m) return json({ id: m[1], name: m[1], ticket_price: prices[m[1]], status: "active" });
+  m = /^\/v1\/events\/([^/]+)\/bookings$/.exec(url.pathname);
   if (m && method === "POST") {
     const key = new Headers(init.headers).get("idempotency-key")!;
     if (byIdem.has(key)) return json(bookings.get(byIdem.get(key)!));
     const input = JSON.parse(String(init.body));
     const id = `bk_${++seq}`;
     const quantity = input.quantity ?? 1;
+    const free = input.booking_type === "complimentary";
+    if (free && failPassesFor.has(input.purchaser.email)) return json({ error: { code: "x", message: "down" } }, 503);
     const b = {
-      id, event_id: m[1], status: "pending", quantity, amount: prices[m[1]] * quantity,
+      id, event_id: m[1], status: free ? "paid" : "pending", quantity, booking_type: input.booking_type ?? "online",
+      send_email: input.send_email, amount: free ? 0 : ignoreAmount ? prices[m[1]] : (input.amount ?? prices[m[1]] * quantity),
       metadata: input.metadata, purchaser: input.purchaser, callback_url: input.callback_url,
       payment_link: { url: `https://pay.test/${id}`, status: "created", expires_at: new Date(Date.now() + 7_200_000).toISOString() },
-      tickets: [],
+      tickets: free ? [{ id: `tkt_${id}_0`, qr: `QR-${id}-0` }] : [],
     };
     bookings.set(id, b);
     byIdem.set(key, id);
@@ -238,7 +246,7 @@ test("BIT Patna students are refused", async () => {
 });
 
 /* ── Delegate: group ───────────────────────────────────────────── */
-test("group room: one booking of N tickets; roster change replaces it; paid confirms all", async () => {
+test("group room: one payment for everyone; roster change replaces it; paid confirms all", async () => {
   const created = await call("tok-c", "POST", "/delegate/create", details("c"));
   assert.equal(created.statusCode, 200, created.body);
   const roomId = created.json().roomId;
@@ -252,7 +260,8 @@ test("group room: one booking of N tickets; roster change replaces it; paid conf
   const p1 = await call("tok-c", "POST", "/delegate/register/group", { callbackUrl: "https://technika.co/delegate-group-registration" });
   assert.equal(p1.statusCode, 200, p1.body);
   const first = tables.delegate_groups.find((g) => g.room_id === roomId)!.payment_reference;
-  assert.equal(bookings.get(first)!.quantity, 2);
+  assert.equal(bookings.get(first)!.quantity, 1); // the owner's own ticket
+  assert.equal(bookings.get(first)!.metadata.members, "2");
   assert.equal(bookings.get(first)!.amount, 2 * 69900);
 
   // Members can't pay; same roster reuses the booking.
@@ -265,21 +274,22 @@ test("group room: one booking of N tickets; roster change replaces it; paid conf
   assert.equal(bookings.get(first)!.status, "cancelled");
   await call("tok-c", "POST", "/delegate/register/group", {});
   const second = tables.delegate_groups.find((g) => g.room_id === roomId)!.payment_reference;
-  assert.equal(bookings.get(second)!.quantity, 3);
+  assert.equal(bookings.get(second)!.amount, 3 * 69900);
 
   pay(second);
   const room = await call("tok-e", "GET", `/delegate/status/room/${roomId}`);
   assert.equal(room.json().status, "confirmed");
   for (const tok of ["tok-c", "tok-d", "tok-e"]) assert.equal(regOf(tok).payment_status, "confirmed", tok);
 
-  // Every member gets their own ticket, in room order (owner first).
+  // Every member gets their own ticket; the owner's is the paid booking's.
   const qrs = [];
   for (const tok of ["tok-c", "tok-d", "tok-e"]) {
     const q = await call(tok, "GET", "/delegate/qr");
     assert.equal(q.statusCode, 200, q.body);
     qrs.push(q.json().qrData);
   }
-  assert.deepEqual(qrs, [0, 1, 2].map((i) => `QR-${second}-${i}`));
+  assert.equal(new Set(qrs).size, 3);
+  assert.equal(qrs[0], `QR-${second}-0`);
 
   // Paid rooms are locked.
   assert.equal((await call("tok-f", "POST", "/delegate/join", { ...details("f"), roomId })).statusCode, 409);
@@ -324,7 +334,7 @@ test("joining while the owner starts paying cancels that booking; paying again c
   assert.equal(groupOf(roomId).payment_status, "none");
 
   assert.equal((await call("tok-a", "POST", "/delegate/register/group", {})).statusCode, 200);
-  assert.equal(bookings.get(groupOf(roomId).payment_reference)!.quantity, 2);
+  assert.equal(bookings.get(groupOf(roomId).payment_reference)!.amount, 2 * 69900);
 });
 
 test("leaving while the owner starts paying cancels that booking too", async () => {
@@ -472,4 +482,64 @@ test("delegate QR needs a paid pass", async () => {
   const q = await call("tok-a", "GET", "/delegate/qr");
   assert.equal(q.statusCode, 200, q.body);
   assert.match(q.json().qrData, /^QR-/);
+});
+
+/** A room of `size` people, owned by tok-a. */
+async function fillRoom(size: number) {
+  resetRooms();
+  const roomId = (await call("tok-a", "POST", "/delegate/create", details("a"))).json().roomId;
+  for (let i = 1; i < size; i++) {
+    tables.delegate_registrations.push({
+      user_id: `g-${i}`, kind: "group", room_id: roomId, role: "member", name: `Guest ${i}`, email: `g${i}@example.com`,
+      phone: "9876543210", college: "X", payment_status: "none", created_at: now(),
+    });
+  }
+  return roomId;
+}
+const passesOf = (paid: string) => [...bookings.values()].filter((b) => b.metadata.paid_booking === paid);
+
+test("4 + 1: every 5th pass is free", async () => {
+  const { payableCount } = await import("../src/lib/delegate");
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 9, 10].map(payableCount), [1, 2, 3, 4, 4, 5, 8, 8]);
+});
+
+test("a room of 5 pays for 4; each member's own pass is mailed to them, once", async () => {
+  const roomId = await fillRoom(5);
+  const r = await call("tok-a", "POST", "/delegate/register/group", {});
+  assert.equal(r.statusCode, 200, r.body);
+  const id = groupOf(roomId).payment_reference;
+  assert.equal(bookings.get(id)!.amount, 4 * 69900);
+  assert.equal(passesOf(id).length, 0); // nothing before payment
+
+  pay(id);
+  // One mail service hiccup: the room stays pending and the next check finishes it.
+  const { applyDelegateBooking } = await import("../src/lib/delegate");
+  failPassesFor.add("g3@example.com");
+  await assert.rejects(applyDelegateBooking(bookings.get(id) as any));
+  assert.equal(groupOf(roomId).payment_status, "pending");
+  failPassesFor.clear();
+  await applyDelegateBooking(bookings.get(id) as any);
+  await applyDelegateBooking(bookings.get(id) as any);
+
+  assert.equal(groupOf(roomId).payment_status, "confirmed");
+  assert.deepEqual(passesOf(id).map((b) => b.purchaser.email).sort(), [1, 2, 3, 4].map((i) => `g${i}@example.com`));
+  assert.ok(passesOf(id).every((b) => b.send_email === true && b.quantity === 1));
+  const members = tables.delegate_registrations.filter((x) => x.room_id === roomId);
+  assert.equal(members.length, 5);
+  assert.ok(members.every((x) => x.payment_status === "confirmed"));
+  assert.equal(new Set(members.map((x) => x.payment_reference)).size, 5);
+});
+
+test("a booking that would charge too little is cancelled, never offered", async () => {
+  const roomId = await fillRoom(5);
+  ignoreAmount = true;
+  try {
+    const r = await call("tok-a", "POST", "/delegate/register/group", {});
+    assert.equal(r.statusCode, 500);
+    assert.equal(r.json().paymentUrl, undefined);
+  } finally {
+    ignoreAmount = false;
+  }
+  assert.equal([...bookings.values()].at(-1)!.status, "cancelled");
+  assert.equal(groupOf(roomId).payment_reference, null);
 });
